@@ -14,7 +14,7 @@ See the [release readiness guide](docs/release-readiness.md), [support matrix](d
 
 This section tracks changes maintained in this fork on top of upstream TypeWhisper.
 
-- **Escape cancellation behavior** - Escape is suppressed when active dictation handles cancellation, preserving the newer double-Escape recording cancel flow without leaking the key into the focused app.
+- **Escape cancellation behavior** - Escape is suppressed when active dictation handles cancellation, and Settings > General exposes whether recording cancellation requires a double Escape press or cancels immediately.
 - **Soniox preview streaming** - Soniox uses a persistent realtime live transcription session for preview, preserves upstream language hints and dictionary context, and filters Soniox control tokens such as `<end>` and `<fin>`.
 - **Local optimized build script** - `scripts/build-run-local.sh` builds an Apple Silicon Release app with normal local Xcode signing for responsive local testing.
 - **Codex-aware fork notes** - repository agent instructions ask Codex to maintain this list when durable fork-specific behavior changes.

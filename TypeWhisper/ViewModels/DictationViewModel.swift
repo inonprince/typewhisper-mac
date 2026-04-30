@@ -95,6 +95,9 @@ final class DictationViewModel: ObservableObject {
     @Published var transcribeShortQuietClipsAggressively: Bool {
         didSet { Self.persistTranscribeShortQuietClipsAggressively(transcribeShortQuietClipsAggressively) }
     }
+    @Published var doubleEscapeCancelEnabled: Bool {
+        didSet { Self.persistDoubleEscapeCancelEnabled(doubleEscapeCancelEnabled) }
+    }
     @Published var spokenFeedbackEnabled: Bool {
         didSet { speechFeedbackService.spokenFeedbackEnabled = spokenFeedbackEnabled }
     }
@@ -313,6 +316,7 @@ final class DictationViewModel: ObservableObject {
         self.preserveClipboard = UserDefaults.standard.bool(forKey: UserDefaultsKeys.preserveClipboard)
         self.mediaPauseEnabled = UserDefaults.standard.bool(forKey: UserDefaultsKeys.mediaPauseEnabled)
         self.transcribeShortQuietClipsAggressively = Self.loadTranscribeShortQuietClipsAggressively()
+        self.doubleEscapeCancelEnabled = Self.loadDoubleEscapeCancelEnabled()
         self.spokenFeedbackEnabled = UserDefaults.standard.bool(forKey: UserDefaultsKeys.spokenFeedbackEnabled)
         self.indicatorStyle = Self.loadIndicatorStyle()
         self.notchIndicatorVisibility = UserDefaults.standard.string(forKey: UserDefaultsKeys.notchIndicatorVisibility)
@@ -420,6 +424,14 @@ final class DictationViewModel: ObservableObject {
 
     nonisolated static func persistTranscribeShortQuietClipsAggressively(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: UserDefaultsKeys.transcribeShortQuietClipsAggressively)
+    }
+
+    nonisolated static func loadDoubleEscapeCancelEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: UserDefaultsKeys.doubleEscapeCancelEnabled) as? Bool ?? true
+    }
+
+    nonisolated static func persistDoubleEscapeCancelEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
     }
 
     nonisolated static func indicatorTranscriptPreviewFontSize(for style: IndicatorStyle, offset: Int) -> CGFloat {
@@ -662,7 +674,9 @@ final class DictationViewModel: ObservableObject {
     func handleCancelHotkey() -> Bool {
         switch state {
         case .recording:
-            if recordingCancelWarningActive {
+            if !doubleEscapeCancelEnabled {
+                return cancelCurrentOperation()
+            } else if recordingCancelWarningActive {
                 recordingCancelWarningActive = false
                 return cancelCurrentOperation()
             } else {
