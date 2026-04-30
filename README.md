@@ -10,6 +10,15 @@ TypeWhisper `1.3` is the current stable direct-download release for macOS. It in
 
 See the [release readiness guide](docs/release-readiness.md), [support matrix](docs/support-matrix.md), and [release checklist](docs/release-checklist.md) for the current release definition and ship gates.
 
+## Local Fork Changes
+
+This section tracks changes maintained in this fork on top of upstream TypeWhisper.
+
+- **Escape cancellation behavior** - Escape is suppressed when active dictation handles cancellation, preserving the newer double-Escape recording cancel flow without leaking the key into the focused app.
+- **Soniox preview streaming** - Soniox uses a persistent realtime live transcription session for preview, preserves upstream language hints and dictionary context, and filters Soniox control tokens such as `<end>` and `<fin>`.
+- **Local optimized build script** - `scripts/build-run-local.sh` builds an Apple Silicon Release app with normal local Xcode signing for responsive local testing.
+- **Codex-aware fork notes** - repository agent instructions ask Codex to maintain this list when durable fork-specific behavior changes.
+
 <p align="center">
   <video src="https://github.com/user-attachments/assets/22fe922d-4a4c-47d1-805e-684a148ebd03" autoplay loop muted playsinline width="270"></video>
 </p>
