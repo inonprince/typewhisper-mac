@@ -15,6 +15,21 @@ private let sonioxSupportedLanguages = [
     "sw", "ta", "te", "th", "tr", "uk", "ur", "uz", "vi", "zh",
 ]
 
+private let sonioxControlTokens: Set<String> = ["<end>", "<fin>"]
+
+private func sonioxTranscriptTokenText(_ text: String) -> String? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return sonioxControlTokens.contains(trimmed) ? nil : text
+}
+
+private func sanitizeSonioxTranscript(_ text: String) -> String {
+    sonioxControlTokens
+        .reduce(text) { partial, controlToken in
+            partial.replacingOccurrences(of: controlToken, with: "")
+        }
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 // MARK: - Transcript Collector
 
 private actor TranscriptCollector {
@@ -64,10 +79,268 @@ private actor TranscriptCollector {
     }
 }
 
+// MARK: - Live Session
+
+private struct SonioxLiveTranscriptionConfiguration: Equatable {
+    let apiKey: String
+    let modelId: String
+    let language: String?
+    let languageHints: [String]
+    let translate: Bool
+    let prompt: String?
+}
+
+private actor SonioxLiveTranscriptionSession: LiveTranscriptionSession {
+    private let logger = Logger(subsystem: "com.typewhisper.soniox", category: "LiveSession")
+    private let configuration: SonioxLiveTranscriptionConfiguration
+    private let onProgress: @Sendable (String) -> Bool
+
+    private var wsTask: URLSessionWebSocketTask?
+    private var receiveTask: Task<Void, Never>?
+    private var finals: [String] = []
+    private var interim = ""
+    private var detectedLanguage: String?
+    private var error: String?
+    private var closed = false
+    private var receivedFinished = false
+
+    init(
+        configuration: SonioxLiveTranscriptionConfiguration,
+        onProgress: @Sendable @escaping (String) -> Bool
+    ) {
+        self.configuration = configuration
+        self.onProgress = onProgress
+    }
+
+    func start() async throws {
+        guard let url = URL(string: "wss://stt-rt.soniox.com/transcribe-websocket") else {
+            throw PluginTranscriptionError.apiError("Invalid Soniox WebSocket URL")
+        }
+
+        let wsTask = URLSession.shared.webSocketTask(with: url)
+        wsTask.resume()
+
+        let configString = try Self.configString(for: configuration)
+        try await wsTask.send(.string(configString))
+
+        self.wsTask = wsTask
+        receiveTask = Task { await self.receiveLoop() }
+    }
+
+    func appendAudio(samples: [Float]) async throws {
+        guard !closed else { return }
+        guard !samples.isEmpty else { return }
+        guard let wsTask else {
+            throw PluginTranscriptionError.apiError("Soniox live session is not connected")
+        }
+
+        let pcmData = SonioxPlugin.floatToPCM16(samples)
+        let chunkSize = 8192
+        var offset = 0
+        while offset < pcmData.count {
+            let end = min(offset + chunkSize, pcmData.count)
+            try await wsTask.send(.data(pcmData.subdata(in: offset..<end)))
+            offset = end
+        }
+    }
+
+    func finish() async throws -> PluginTranscriptionResult {
+        if !closed, let wsTask {
+            try? await wsTask.send(.string("{\"type\":\"finalize\"}"))
+            try? await wsTask.send(.data(Data()))
+            await waitForReceiveLoopToFinish(timeout: .seconds(10))
+        }
+
+        let serverError = error
+        let text = bestCurrentText()
+        let language = detectedLanguage ?? configuration.language
+        await closeSocket()
+
+        if let serverError {
+            throw PluginTranscriptionError.apiError(serverError)
+        }
+
+        return PluginTranscriptionResult(text: text, detectedLanguage: language)
+    }
+
+    func cancel() async {
+        await closeSocket()
+    }
+
+    private static func configString(for configuration: SonioxLiveTranscriptionConfiguration) throws -> String {
+        var config: [String: Any] = [
+            "api_key": configuration.apiKey,
+            "model": configuration.modelId,
+            "audio_format": "pcm_s16le",
+            "sample_rate": 16000,
+            "num_channels": 1,
+            "enable_endpoint_detection": true,
+        ]
+
+        if !configuration.languageHints.isEmpty {
+            config["language_hints"] = configuration.languageHints
+        }
+
+        if configuration.translate {
+            config["translation"] = [
+                "type": "one_way",
+                "target_language": "en",
+            ]
+        }
+
+        if let context = SonioxPlugin.contextPayload(prompt: configuration.prompt) {
+            config["context"] = context
+        }
+
+        let configData = try JSONSerialization.data(withJSONObject: config)
+        guard let configString = String(data: configData, encoding: .utf8) else {
+            throw PluginTranscriptionError.apiError("Failed to encode config")
+        }
+        return configString
+    }
+
+    private func receiveLoop() async {
+        while !Task.isCancelled {
+            guard let wsTask else { return }
+
+            do {
+                let message = try await wsTask.receive()
+                guard case .string(let text) = message else { continue }
+                try await processReceivedText(text)
+                if receivedFinished || closed { return }
+            } catch {
+                if !Task.isCancelled && !closed {
+                    self.error = error.localizedDescription
+                    logger.error("Soniox live receive error: \(error.localizedDescription)")
+                }
+                return
+            }
+        }
+    }
+
+    private func processReceivedText(_ text: String) async throws {
+        guard let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+
+        let isFinished = json["finished"] as? Bool == true
+
+        if let errorObj = json["error"] as? [String: Any] {
+            let msg = errorObj["message"] as? String ?? "Unknown Soniox error"
+            logger.error("Soniox error: \(msg)")
+            self.error = msg
+            receivedFinished = true
+            return
+        }
+
+        if let errorCode = json["error_code"] {
+            let msg = json["error_message"] as? String ?? "Unknown Soniox error"
+            logger.error("Soniox error \(String(describing: errorCode)): \(msg)")
+            self.error = msg
+            receivedFinished = true
+            return
+        }
+
+        if let tokens = json["tokens"] as? [[String: Any]] {
+            var finalText: [String] = []
+            var interimText: [String] = []
+            var tokenLanguage: String?
+
+            for token in tokens {
+                guard let tokenStr = token["text"] as? String else { continue }
+                guard let transcriptTokenText = sonioxTranscriptTokenText(tokenStr) else { continue }
+
+                if configuration.translate {
+                    let status = token["translation_status"] as? String
+                    if status == "original" { continue }
+                }
+
+                let isFinal = token["is_final"] as? Bool ?? false
+                if let lang = token["language"] as? String, !lang.isEmpty {
+                    tokenLanguage = lang
+                }
+
+                if isFinal {
+                    finalText.append(transcriptTokenText)
+                } else {
+                    interimText.append(transcriptTokenText)
+                }
+            }
+
+            addFinal(finalText.joined(), language: tokenLanguage)
+            setInterim(interimText.joined(), language: tokenLanguage)
+
+            let currentText = bestCurrentText()
+            if !currentText.isEmpty, onProgress(currentText) == false {
+                await closeSocket()
+                return
+            }
+        }
+
+        if isFinished {
+            receivedFinished = true
+        }
+    }
+
+    private func addFinal(_ text: String, language: String?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            finals.append(trimmed)
+            interim = ""
+        }
+        if let language, !language.isEmpty {
+            detectedLanguage = language
+        }
+    }
+
+    private func setInterim(_ text: String, language: String?) {
+        interim = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let language, !language.isEmpty {
+            detectedLanguage = language
+        }
+    }
+
+    private func bestCurrentText() -> String {
+        var parts = finals
+        if !interim.isEmpty {
+            parts.append(interim)
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func waitForReceiveLoopToFinish(timeout: Duration) async {
+        guard let receiveTask else { return }
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                _ = await receiveTask.result
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+            }
+
+            _ = await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func closeSocket() async {
+        guard !closed else { return }
+        closed = true
+
+        let task = wsTask
+        wsTask = nil
+        receiveTask?.cancel()
+        receiveTask = nil
+        task?.cancel(with: .normalClosure, reason: nil)
+    }
+}
+
 // MARK: - Plugin Entry Point
 
 @objc(SonioxPlugin)
-final class SonioxPlugin: NSObject, TranscriptionEnginePlugin, LanguageHintTranscriptionEnginePlugin, DictionaryTermsCapabilityProviding, DictionaryTermsBudgetProviding, @unchecked Sendable {
+final class SonioxPlugin: NSObject, TranscriptionEnginePlugin, LanguageHintTranscriptionEnginePlugin, LiveLanguageHintTranscriptionCapablePlugin, DictionaryTermsCapabilityProviding, DictionaryTermsBudgetProviding, @unchecked Sendable {
     static let pluginId = "com.typewhisper.soniox"
     static let pluginName = "Soniox"
 
@@ -240,6 +513,69 @@ final class SonioxPlugin: NSObject, TranscriptionEnginePlugin, LanguageHintTrans
         }
     }
 
+    // MARK: - Live Transcription
+
+    func createLiveTranscriptionSession(
+        language: String?,
+        translate: Bool,
+        prompt: String?,
+        onProgress: @Sendable @escaping (String) -> Bool
+    ) async throws -> any LiveTranscriptionSession {
+        guard let apiKey = _apiKey, !apiKey.isEmpty else {
+            throw PluginTranscriptionError.notConfigured
+        }
+        guard let modelId = _selectedModelId else {
+            throw PluginTranscriptionError.noModelSelected
+        }
+
+        let effectiveHints = resolvedLanguageHints(requestedLanguage: language, languageHints: [])
+        let session = SonioxLiveTranscriptionSession(
+            configuration: SonioxLiveTranscriptionConfiguration(
+                apiKey: apiKey,
+                modelId: modelId,
+                language: language,
+                languageHints: effectiveHints,
+                translate: translate,
+                prompt: prompt
+            ),
+            onProgress: onProgress
+        )
+        try await session.start()
+        return session
+    }
+
+    func createLiveTranscriptionSession(
+        languageSelection: PluginLanguageSelection,
+        translate: Bool,
+        prompt: String?,
+        onProgress: @Sendable @escaping (String) -> Bool
+    ) async throws -> any LiveTranscriptionSession {
+        guard let apiKey = _apiKey, !apiKey.isEmpty else {
+            throw PluginTranscriptionError.notConfigured
+        }
+        guard let modelId = _selectedModelId else {
+            throw PluginTranscriptionError.noModelSelected
+        }
+
+        let effectiveHints = resolvedLanguageHints(
+            requestedLanguage: languageSelection.requestedLanguage,
+            languageHints: languageSelection.languageHints
+        )
+        let session = SonioxLiveTranscriptionSession(
+            configuration: SonioxLiveTranscriptionConfiguration(
+                apiKey: apiKey,
+                modelId: modelId,
+                language: languageSelection.requestedLanguage,
+                languageHints: effectiveHints,
+                translate: translate,
+                prompt: prompt
+            ),
+            onProgress: onProgress
+        )
+        try await session.start()
+        return session
+    }
+
     // MARK: - WebSocket Implementation
 
     private func transcribeWebSocket(
@@ -327,6 +663,7 @@ final class SonioxPlugin: NSObject, TranscriptionEnginePlugin, LanguageHintTrans
 
                     for token in tokens {
                         guard let tokenStr = token["text"] as? String else { continue }
+                        guard let transcriptTokenText = sonioxTranscriptTokenText(tokenStr) else { continue }
 
                         // When translating, skip original tokens
                         if isTranslating {
@@ -340,9 +677,9 @@ final class SonioxPlugin: NSObject, TranscriptionEnginePlugin, LanguageHintTrans
                         }
 
                         if isFinal {
-                            finalText.append(tokenStr)
+                            finalText.append(transcriptTokenText)
                         } else {
-                            interimText.append(tokenStr)
+                            interimText.append(transcriptTokenText)
                         }
                     }
 
@@ -528,7 +865,7 @@ final class SonioxPlugin: NSObject, TranscriptionEnginePlugin, LanguageHintTrans
         return id
     }
 
-    private static func contextPayload(prompt: String?) -> [String: Any]? {
+    fileprivate static func contextPayload(prompt: String?) -> [String: Any]? {
         let terms = PluginDictionaryTerms.terms(fromPrompt: prompt)
         guard !terms.isEmpty else { return nil }
         return ["terms": terms]
@@ -621,9 +958,9 @@ final class SonioxPlugin: NSObject, TranscriptionEnginePlugin, LanguageHintTrans
         // Extract full text from tokens or top-level text field
         let text: String
         if let tokens = json["tokens"] as? [[String: Any]] {
-            text = tokens.compactMap { $0["text"] as? String }.joined()
+            text = tokens.compactMap { ($0["text"] as? String).flatMap(sonioxTranscriptTokenText) }.joined()
         } else {
-            text = json["text"] as? String ?? ""
+            text = sanitizeSonioxTranscript(json["text"] as? String ?? "")
         }
 
         return PluginTranscriptionResult(text: text, detectedLanguage: language)
@@ -631,7 +968,7 @@ final class SonioxPlugin: NSObject, TranscriptionEnginePlugin, LanguageHintTrans
 
     // MARK: - Audio Conversion
 
-    private static func floatToPCM16(_ samples: [Float]) -> Data {
+    fileprivate static func floatToPCM16(_ samples: [Float]) -> Data {
         var data = Data(capacity: samples.count * 2)
         for sample in samples {
             let clamped = max(-1.0, min(1.0, sample))
