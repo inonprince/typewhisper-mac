@@ -3483,7 +3483,7 @@ final class APIRouterAndHandlersTests: XCTestCase {
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.state = .recording
 
-        context.dictationViewModel.handleCancelHotkey()
+        XCTAssertTrue(context.dictationViewModel.handleCancelHotkey())
 
         XCTAssertEqual(context.dictationViewModel.state, .recording)
         XCTAssertEqual(
@@ -3506,8 +3506,8 @@ final class APIRouterAndHandlersTests: XCTestCase {
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.state = .recording
 
-        context.dictationViewModel.handleCancelHotkey()
-        context.dictationViewModel.handleCancelHotkey()
+        XCTAssertTrue(context.dictationViewModel.handleCancelHotkey())
+        XCTAssertTrue(context.dictationViewModel.handleCancelHotkey())
 
         XCTAssertEqual(context.dictationViewModel.state, .inserting)
         XCTAssertNil(context.dictationViewModel.recordingCancelWarningMessage)
@@ -3675,13 +3675,31 @@ final class AudioRecordingServiceInputAvailabilityTests: XCTestCase {
 
 final class HotkeyServiceCompatibilityTests: XCTestCase {
     @MainActor
-    func testEscapeKeyStillInvokesCancelHandlerWithoutSuppression() throws {
+    func testEscapeKeySuppressesEventWhenCancelHandlerHandlesIt() throws {
         let service = HotkeyService()
         service.suspendMonitoring()
 
         var cancelCount = 0
         service.onCancelPressed = {
             cancelCount += 1
+            return true
+        }
+
+        let escape = try makeKeyboardEvent(keyCode: 0x35, keyDown: true, flags: [])
+
+        XCTAssertTrue(service.processEventForTesting(escape, source: .monitor))
+        XCTAssertEqual(cancelCount, 1)
+    }
+
+    @MainActor
+    func testEscapeKeyPassesThroughWhenCancelHandlerDoesNotHandleIt() throws {
+        let service = HotkeyService()
+        service.suspendMonitoring()
+
+        var cancelCount = 0
+        service.onCancelPressed = {
+            cancelCount += 1
+            return false
         }
 
         let escape = try makeKeyboardEvent(keyCode: 0x35, keyDown: true, flags: [])

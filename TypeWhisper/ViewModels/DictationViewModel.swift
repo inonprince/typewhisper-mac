@@ -579,7 +579,7 @@ final class DictationViewModel: ObservableObject {
         }
 
         hotkeyService.onCancelPressed = { [weak self] in
-            self?.handleCancelHotkey()
+            self?.handleCancelHotkey() ?? false
         }
 
         hotkeyService.onPushToTalkInterruption = { [weak self] in
@@ -658,19 +658,21 @@ final class DictationViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
-    func handleCancelHotkey() {
+    @discardableResult
+    func handleCancelHotkey() -> Bool {
         switch state {
         case .recording:
             if recordingCancelWarningActive {
                 recordingCancelWarningActive = false
-                cancelCurrentOperation()
+                return cancelCurrentOperation()
             } else {
                 recordingCancelWarningActive = true
+                return true
             }
         case .processing:
-            cancelCurrentOperation()
+            return cancelCurrentOperation()
         default:
-            break
+            return false
         }
     }
 
@@ -678,21 +680,23 @@ final class DictationViewModel: ObservableObject {
         recordingCancelWarningActive = false
     }
 
-    private func cancelCurrentOperation() {
+    private func cancelCurrentOperation() -> Bool {
         let cancelledMessage = String(localized: "Cancelled")
 
         switch state {
         case .recording:
-            guard !isStopInFlight else { return }
+            guard !isStopInFlight else { return false }
             abortActiveRecordingImmediately(sessionMessage: cancelledMessage)
             showNotchFeedback(message: cancelledMessage, icon: "xmark.circle", duration: 1.5)
+            return true
         case .processing:
             cancelActiveDictationSessionIfNeeded(message: cancelledMessage)
             transcriptionTask?.cancel()
             transcriptionTask = nil
             showNotchFeedback(message: cancelledMessage, icon: "xmark.circle", duration: 1.5)
+            return true
         default:
-            break
+            return false
         }
     }
 

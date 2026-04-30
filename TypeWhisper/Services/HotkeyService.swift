@@ -162,7 +162,7 @@ final class HotkeyService: ObservableObject {
     var onRecorderToggle: (() -> Void)?
     var onProfileDictationStart: ((UUID) -> Void)?
     var onWorkflowDictationStart: ((UUID) -> Void)?
-    var onCancelPressed: (() -> Void)?
+    var onCancelPressed: (() -> Bool)?
     var onPushToTalkInterruption: (() -> Void)?
     var discardPushToTalkRecordingOnExtraKeyPress = false
 
@@ -534,8 +534,7 @@ final class HotkeyService: ObservableObject {
     private func handleEvent(_ event: NSEvent, source: HotkeyEventSource) -> Bool {
         // Escape key cancels active recording/transcription
         if event.type == .keyDown && event.keyCode == 0x35 {
-            onCancelPressed?()
-            return false
+            return onCancelPressed?() ?? false
         }
 
         signalPushToTalkInterruptionIfNeeded(for: event)
