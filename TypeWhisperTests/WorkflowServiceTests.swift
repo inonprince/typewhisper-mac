@@ -287,6 +287,28 @@ final class WorkflowServiceTests: XCTestCase {
         XCTAssertTrue(workflow.usesAppleTranslate)
     }
 
+    func testWorkflowServicePersistsTranscriptionOverrides() throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory(prefix: "WorkflowServiceTests")
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let service = WorkflowService(appSupportDirectory: appSupportDirectory)
+        service.addWorkflow(
+            name: "Soniox Workflow",
+            template: .custom,
+            trigger: .manual(),
+            behavior: WorkflowBehavior(
+                transcriptionEngineId: "soniox",
+                transcriptionModelId: "soniox-live"
+            )
+        )
+
+        let reloaded = WorkflowService(appSupportDirectory: appSupportDirectory)
+        let workflow = try XCTUnwrap(reloaded.workflows.first)
+
+        XCTAssertEqual(workflow.behavior.transcriptionEngineId, "soniox")
+        XCTAssertEqual(workflow.behavior.transcriptionModelId, "soniox-live")
+    }
+
     func testWorkflowTextProcessingServiceUsesAppleTranslatorWithNormalizedLanguages() async throws {
         let workflow = Workflow(
             name: "Apple Translate",
@@ -405,6 +427,29 @@ final class WorkflowServiceTests: XCTestCase {
         XCTAssertEqual(result, "Cleaned text")
         XCTAssertEqual(capturedProvider, "Gemma 4 (MLX)")
         XCTAssertEqual(capturedModel, "gemma-4-large")
+    }
+
+    func testWorkflowTextProcessingServiceLeavesEmptyCustomWorkflowUnchanged() async throws {
+        let workflow = Workflow(
+            name: "Raw Transcript",
+            template: .custom,
+            trigger: .manual(),
+            behavior: WorkflowBehavior()
+        )
+
+        let service = WorkflowTextProcessingService(
+            promptProcessor: { _, _, _, _, _ in
+                XCTFail("Empty custom workflows must skip LLM processing")
+                return ""
+            },
+            appleTranslator: nil
+        )
+
+        XCTAssertFalse(service.canProcess(workflow: workflow))
+
+        let result = try await service.process(workflow: workflow, text: "raw transcript")
+
+        XCTAssertEqual(result, "raw transcript")
     }
 
     func testWorkflowTextProcessingServiceMissingAppleTranslatorReturnsOriginalText() async throws {

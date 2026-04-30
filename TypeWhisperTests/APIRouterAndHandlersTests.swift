@@ -267,7 +267,12 @@ final class APIRouterAndHandlersTests: XCTestCase {
         var providerId: String { "configurable-mock" }
         var providerDisplayName: String { "Configurable Mock" }
         var isConfigured: Bool { configured }
-        var transcriptionModels: [PluginModelInfo] { [PluginModelInfo(id: "tiny", displayName: "Tiny")] }
+        var transcriptionModels: [PluginModelInfo] {
+            [
+                PluginModelInfo(id: "tiny", displayName: "Tiny"),
+                PluginModelInfo(id: "beta", displayName: "Beta")
+            ]
+        }
         var selectedModelId: String? { currentModelId }
         func selectModel(_ modelId: String) {
             currentModelId = modelId
@@ -420,6 +425,7 @@ final class APIRouterAndHandlersTests: XCTestCase {
         let modelManager: ModelManagerService
         let historyService: HistoryService
         let profileService: ProfileService
+        let workflowService: WorkflowService
         let dictionaryService: DictionaryService
         let dictationViewModel: DictationViewModel
         let audioRecordingService: AudioRecordingService
@@ -432,6 +438,7 @@ final class APIRouterAndHandlersTests: XCTestCase {
             modelManager: ModelManagerService,
             historyService: HistoryService,
             profileService: ProfileService,
+            workflowService: WorkflowService,
             dictionaryService: DictionaryService,
             dictationViewModel: DictationViewModel,
             audioRecordingService: AudioRecordingService,
@@ -443,6 +450,7 @@ final class APIRouterAndHandlersTests: XCTestCase {
             self.modelManager = modelManager
             self.historyService = historyService
             self.profileService = profileService
+            self.workflowService = workflowService
             self.dictionaryService = dictionaryService
             self.dictationViewModel = dictationViewModel
             self.audioRecordingService = audioRecordingService
@@ -1098,6 +1106,97 @@ final class APIRouterAndHandlersTests: XCTestCase {
 
         let recordID = await MainActor.run { apiContext.historyService.records.first?.id.uuidString }
         XCTAssertEqual(recordID, startID)
+    }
+
+    @MainActor
+    func testWorkflowTranscriptionOverrideRoutesMatchedDictation() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        var context: APIContext?
+        defer {
+            context = nil
+            TestSupport.remove(appSupportDirectory)
+        }
+
+        context = Self.makeAPIContext(appSupportDirectory: appSupportDirectory, withMockTranscriptionPlugin: true)
+        let apiContext = try XCTUnwrap(context)
+
+        let configurable = ConfigurableTranscriptionPlugin()
+        configurable.currentModelId = "alpha"
+        configurable.configured = true
+        let manifest = PluginManifest(
+            id: "com.typewhisper.mock.configurable-transcription",
+            name: "Configurable Mock Transcription",
+            version: "1.0.0",
+            principalClass: "APIRouterConfigurableTranscriptionPlugin"
+        )
+        PluginManager.shared.loadedPlugins.append(
+            LoadedPlugin(
+                manifest: manifest,
+                instance: configurable,
+                bundle: Bundle.main,
+                sourceURL: appSupportDirectory,
+                isEnabled: true
+            )
+        )
+
+        apiContext.workflowService.addWorkflow(
+            name: "Workflow Engine",
+            template: .custom,
+            trigger: .apps(["com.typewhisper.workflow"]),
+            behavior: WorkflowBehavior(
+                transcriptionEngineId: configurable.providerId,
+                transcriptionModelId: "beta"
+            )
+        )
+
+        apiContext.audioRecordingService.hasMicrophonePermissionOverride = true
+        apiContext.audioRecordingService.inputAvailabilityOverride = { _ in true }
+        apiContext.audioRecordingService.startRecordingOverride = {}
+        apiContext.audioRecordingService.stopRecordingOverride = { _ in
+            Array(repeating: 0.25, count: Int(AudioRecordingService.targetSampleRate))
+        }
+        apiContext.textInsertionService.accessibilityGrantedOverride = true
+        apiContext.textInsertionService.captureActiveAppOverride = {
+            ("Workflow App", "com.typewhisper.workflow", nil)
+        }
+        apiContext.textInsertionService.selectedTextOverride = { nil }
+        apiContext.textInsertionService.pasteSimulatorOverride = {}
+
+        let router = apiContext.router
+        let start = try Self.jsonObject(
+            await router.route(HTTPRequest(method: "POST", path: "/v1/dictation/start", queryParams: [:], headers: [:], body: Data()))
+        )
+        let startID = try XCTUnwrap(start["id"] as? String)
+
+        _ = try Self.jsonObject(
+            await router.route(HTTPRequest(method: "POST", path: "/v1/dictation/stop", queryParams: [:], headers: [:], body: Data()))
+        )
+
+        var completedResponse: [String: Any]?
+        for _ in 0..<40 {
+            let response = try Self.jsonObject(
+                await router.route(
+                    HTTPRequest(
+                        method: "GET",
+                        path: "/v1/dictation/transcription",
+                        queryParams: ["id": startID],
+                        headers: [:],
+                        body: Data()
+                    )
+                )
+            )
+            if response["status"] as? String == "completed" {
+                completedResponse = response
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+
+        let completedPayload = try XCTUnwrap(completedResponse)
+        let transcription = try XCTUnwrap(completedPayload["transcription"] as? [String: Any])
+        XCTAssertEqual(transcription["engine"] as? String, "configurable-mock")
+        XCTAssertEqual(transcription["model"] as? String, "Beta")
+        XCTAssertEqual(configurable.selectedModelId, "alpha")
     }
 
     func testDictationEndpointsSpeakCompletedTranscriptionOnly() async throws {
@@ -2017,6 +2116,7 @@ final class APIRouterAndHandlersTests: XCTestCase {
             modelManager: modelManager,
             historyService: historyService,
             profileService: profileService,
+            workflowService: workflowService,
             dictionaryService: dictionaryService,
             dictationViewModel: dictationViewModel,
             audioRecordingService: audioRecordingService,
@@ -2032,6 +2132,7 @@ final class APIRouterAndHandlersTests: XCTestCase {
                 textInsertionService,
                 historyService,
                 profileService,
+                workflowService,
                 audioDuckingService,
                 dictionaryService,
                 snippetService,

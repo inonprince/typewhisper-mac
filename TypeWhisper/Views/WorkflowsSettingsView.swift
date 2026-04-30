@@ -760,6 +760,7 @@ private struct WorkflowEditorPage: View {
     @ObservedObject private var historyService = ServiceContainer.shared.historyService
     @ObservedObject private var promptProcessingService = ServiceContainer.shared.promptProcessingService
     @ObservedObject private var navigation = WorkflowsNavigationCoordinator.shared
+    @ObservedObject private var pluginManager = PluginManager.shared
 
     @State private var draft: WorkflowDraft
     @State private var validationMessage: String?
@@ -886,8 +887,8 @@ private struct WorkflowEditorPage: View {
                     WorkflowTextEditorField(
                         title: localizedAppText("Instruction", de: "Anweisung"),
                         placeholder: localizedAppText(
-                            "Describe what this custom workflow should do.",
-                            de: "Beschreibe, was dieser eigene Workflow tun soll."
+                            "Optional: describe what this custom workflow should do. Leave empty to use the raw transcript.",
+                            de: "Optional: Beschreibe, was dieser eigene Workflow tun soll. Leer lassen, um das rohe Transkript zu verwenden."
                         ),
                         text: $draft.customInstruction
                     )
@@ -928,8 +929,16 @@ private struct WorkflowEditorPage: View {
 
                     if isAdvancedExpanded {
                         VStack(alignment: .leading, spacing: 14) {
+                            workflowTranscriptionOverrideSection
+
+                            Divider()
+
                             if !draft.usesAppleTranslate {
-                                workflowProviderOverrideSection
+                                if draft.usesLLMProcessing {
+                                    workflowProviderOverrideSection
+                                } else {
+                                    workflowLLMSkippedNote
+                                }
 
                                 Divider()
                             }
@@ -1100,6 +1109,101 @@ private struct WorkflowEditorPage: View {
                 }
             }
         }
+    }
+
+    private var workflowTranscriptionOverrideSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(localizedAppText("Transcription Override", de: "Transkriptions-Override"))
+                .font(.subheadline.weight(.semibold))
+
+            if pluginManager.transcriptionEngines.isEmpty {
+                Text(
+                    localizedAppText(
+                        "Install a transcription engine in Integrations before using workflow overrides.",
+                        de: "Installiere zuerst eine Transkriptions-Engine in Integrationen, bevor du Workflow-Overrides nutzt."
+                    )
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else {
+                Picker(
+                    localizedAppText("Engine", de: "Engine"),
+                    selection: workflowTranscriptionEngineBinding
+                ) {
+                    Text(localizedAppText("Use Global Setting", de: "Globale Einstellung verwenden"))
+                        .tag(nil as String?)
+                    Divider()
+                    ForEach(pluginManager.transcriptionEngines, id: \.providerId) { engine in
+                        Text(engine.providerDisplayName).tag(engine.providerId as String?)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Text(
+                    draft.transcriptionEngineId == nil
+                        ? localizedAppText(
+                            "This workflow inherits the global transcription engine.",
+                            de: "Dieser Workflow übernimmt die globale Transkriptions-Engine."
+                        )
+                        : localizedAppText(
+                            "This workflow uses its own transcription engine when it matches.",
+                            de: "Dieser Workflow verwendet bei Treffern seine eigene Transkriptions-Engine."
+                        )
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                if let engineId = draft.transcriptionEngineId,
+                   let engine = pluginManager.transcriptionEngine(for: engineId) {
+                    let models = engine.modelCatalog
+                    if models.count > 1 {
+                        Picker(
+                            localizedAppText("Model", de: "Modell"),
+                            selection: workflowTranscriptionModelBinding
+                        ) {
+                            Text(localizedAppText("Engine Default", de: "Engine-Standard"))
+                                .tag(nil as String?)
+                            Divider()
+                            ForEach(models, id: \.id) { model in
+                                Text(model.displayName).tag(model.id as String?)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        Text(
+                            localizedAppText(
+                                "Leave the model on Engine Default to follow the selected engine's preferred model.",
+                                de: "Lass das Modell auf Engine-Standard, um dem bevorzugten Modell der ausgewählten Engine zu folgen."
+                            )
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    if !engine.isConfigured {
+                        Text(
+                            localizedAppText(
+                                "This engine is not ready yet. Finish its setup in Integrations before this workflow can use it.",
+                                de: "Diese Engine ist noch nicht einsatzbereit. Schließe ihr Setup in Integrationen ab, bevor der Workflow sie nutzen kann."
+                            )
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
+                }
+            }
+        }
+    }
+
+    private var workflowLLMSkippedNote: some View {
+        Text(
+            localizedAppText(
+                "No custom instruction is set, so this workflow skips AI processing and uses the transcript directly.",
+                de: "Es ist keine eigene Anweisung gesetzt, daher überspringt dieser Workflow die KI-Verarbeitung und verwendet das Transkript direkt."
+            )
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 
     private var triggerSection: some View {
@@ -1486,6 +1590,35 @@ private struct WorkflowEditorPage: View {
         )
     }
 
+    private var workflowTranscriptionEngineBinding: Binding<String?> {
+        Binding(
+            get: { draft.transcriptionEngineId },
+            set: { engineId in
+                draft.transcriptionEngineId = engineId
+                if engineId == nil {
+                    draft.transcriptionModelId = nil
+                    return
+                }
+
+                if let modelId = draft.transcriptionModelId,
+                   let engineId,
+                   let engine = pluginManager.transcriptionEngine(for: engineId),
+                   !engine.modelCatalog.contains(where: { $0.id == modelId }) {
+                    draft.transcriptionModelId = nil
+                }
+            }
+        )
+    }
+
+    private var workflowTranscriptionModelBinding: Binding<String?> {
+        Binding(
+            get: { draft.transcriptionModelId },
+            set: { modelId in
+                draft.transcriptionModelId = modelId
+            }
+        )
+    }
+
     private var workflowModelOverrideBinding: Binding<String?> {
         Binding(
             get: { draft.cloudModel },
@@ -1828,6 +1961,8 @@ private struct WorkflowDraft {
     var autoEnter: Bool
 
     private var preservedBehaviorSettings: [String: String]
+    var transcriptionEngineId: String?
+    var transcriptionModelId: String?
     var providerId: String?
     var cloudModel: String?
     private let temperatureModeRaw: String?
@@ -1851,6 +1986,8 @@ private struct WorkflowDraft {
         self.outputFormat = ""
         self.autoEnter = false
         self.preservedBehaviorSettings = [:]
+        self.transcriptionEngineId = nil
+        self.transcriptionModelId = nil
         self.providerId = nil
         self.cloudModel = nil
         self.temperatureModeRaw = nil
@@ -1878,6 +2015,8 @@ private struct WorkflowDraft {
         self.outputFormat = output.format ?? ""
         self.autoEnter = output.autoEnter
         self.preservedBehaviorSettings = behavior.settings
+        self.transcriptionEngineId = behavior.transcriptionEngineId
+        self.transcriptionModelId = behavior.transcriptionModelId
         self.providerId = behavior.providerId
         self.cloudModel = behavior.cloudModel
         self.temperatureModeRaw = behavior.temperatureModeRaw
@@ -1927,6 +2066,17 @@ private struct WorkflowDraft {
 
     var usesAppleTranslate: Bool {
         template == .translation && translationProcessor == .appleTranslate
+    }
+
+    var usesLLMProcessing: Bool {
+        if usesAppleTranslate {
+            return false
+        }
+        if template != .custom {
+            return true
+        }
+        return !customInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !fineTuning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var reviewText: String {
@@ -2066,17 +2216,6 @@ private struct WorkflowDraft {
             #endif
         }
 
-        if template == .custom {
-            let hasCustomInstruction = !customInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let hasFineTuning = !fineTuning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if !hasCustomInstruction && !hasFineTuning {
-                return localizedAppText(
-                    "Custom workflows need an instruction or fine-tuning text.",
-                    de: "Eigene Workflows brauchen eine Anweisung oder Feinabstimmung."
-                )
-            }
-        }
-
         return nil
     }
 
@@ -2118,12 +2257,16 @@ private struct WorkflowDraft {
             settings["instruction"] = trimmedInstruction
         }
 
+        let trimmedTranscriptionEngineId = transcriptionEngineId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTranscriptionModelId = transcriptionModelId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedProviderId = providerId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedCloudModel = cloudModel?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return WorkflowBehavior(
             settings: settings,
             fineTuning: fineTuning.trimmingCharacters(in: .whitespacesAndNewlines),
+            transcriptionEngineId: trimmedTranscriptionEngineId?.isEmpty == false ? trimmedTranscriptionEngineId : nil,
+            transcriptionModelId: trimmedTranscriptionModelId?.isEmpty == false ? trimmedTranscriptionModelId : nil,
             providerId: trimmedProviderId?.isEmpty == false ? trimmedProviderId : nil,
             cloudModel: trimmedCloudModel?.isEmpty == false ? trimmedCloudModel : nil,
             temperatureModeRaw: temperatureModeRaw,

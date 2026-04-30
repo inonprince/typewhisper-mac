@@ -215,6 +215,8 @@ struct WorkflowBehavior: Codable, Equatable, Sendable {
 
     var settings: [String: String]
     var fineTuning: String
+    var transcriptionEngineId: String?
+    var transcriptionModelId: String?
     var providerId: String?
     var cloudModel: String?
     var temperatureModeRaw: String?
@@ -223,6 +225,8 @@ struct WorkflowBehavior: Codable, Equatable, Sendable {
     init(
         settings: [String: String] = [:],
         fineTuning: String = "",
+        transcriptionEngineId: String? = nil,
+        transcriptionModelId: String? = nil,
         providerId: String? = nil,
         cloudModel: String? = nil,
         temperatureModeRaw: String? = nil,
@@ -230,6 +234,8 @@ struct WorkflowBehavior: Codable, Equatable, Sendable {
     ) {
         self.settings = settings
         self.fineTuning = fineTuning
+        self.transcriptionEngineId = transcriptionEngineId
+        self.transcriptionModelId = transcriptionModelId
         self.providerId = providerId
         self.cloudModel = cloudModel
         self.temperatureModeRaw = temperatureModeRaw

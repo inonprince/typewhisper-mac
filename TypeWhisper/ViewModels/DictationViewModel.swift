@@ -954,11 +954,11 @@ final class DictationViewModel: ObservableObject {
     }
 
     private var effectiveEngineOverrideId: String? {
-        matchedProfile?.engineOverride
+        matchedWorkflow?.behavior.transcriptionEngineId ?? matchedProfile?.engineOverride
     }
 
     private var effectiveCloudModelOverride: String? {
-        matchedProfile?.cloudModelOverride
+        matchedWorkflow?.behavior.transcriptionModelId ?? matchedProfile?.cloudModelOverride
     }
 
     private var effectiveRuleName: String? {
