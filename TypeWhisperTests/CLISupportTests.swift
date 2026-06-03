@@ -308,6 +308,42 @@ final class CLISupportTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: UserDefaultsKeys.usageIntent), UsageIntent.workSolo.rawValue)
     }
 
+    @MainActor
+    func testLicenseServiceCanDefaultToPremiumMode() throws {
+        let (defaults, suiteName) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let service = LicenseService(defaults: defaults, premiumModeByDefault: true)
+
+        XCTAssertTrue(service.hasCommercialLicense)
+        XCTAssertEqual(service.licenseStatus, .active)
+        XCTAssertEqual(service.licenseTier, .individual)
+        XCTAssertTrue(service.licenseIsLifetime)
+    }
+
+    @MainActor
+    func testPremiumModeDefaultSurvivesValidationWithoutStoredActivation() async throws {
+        let (defaults, suiteName) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let recorder = RequestRecorder()
+
+        let service = LicenseService(
+            defaults: defaults,
+            premiumModeByDefault: true,
+            dataTransport: { request in
+                recorder.record(request)
+                throw LicenseError.networkError
+            }
+        )
+
+        await service.validateIfNeeded()
+
+        XCTAssertNil(recorder.recordedRequest)
+        XCTAssertTrue(service.hasCommercialLicense)
+        XCTAssertEqual(service.licenseStatus, .active)
+        XCTAssertEqual(service.licenseTier, .individual)
+    }
+
     func testLicenseTierInferenceMapsKnownPolarBenefitIDs() {
         XCTAssertEqual(
             LicenseService.inferLicenseTier(

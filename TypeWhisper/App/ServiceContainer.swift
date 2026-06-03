@@ -118,7 +118,7 @@ final class ServiceContainer: ObservableObject {
         accessibilityAnnouncementService = AccessibilityAnnouncementService()
         speechFeedbackService = SpeechFeedbackService()
         errorLogService = ErrorLogService()
-        licenseService = LicenseService()
+        licenseService = LicenseService(premiumModeByDefault: true)
         supporterDiscordService = SupporterDiscordService(licenseService: licenseService)
         cloudFolderSyncController = CloudFolderSyncController(
             licenseService: licenseService,

@@ -158,6 +158,7 @@ final class LicenseService: ObservableObject {
     private let defaults: UserDefaults
     private let dataTransport: LicenseDataTransport
     private let keychainServiceName: String
+    private let premiumModeByDefault: Bool
 
     // MARK: - Published state (Business)
 
@@ -233,12 +234,14 @@ final class LicenseService: ObservableObject {
     init(
         defaults: UserDefaults = .standard,
         keychainServiceName: String = AppConstants.keychainServicePrefix + "license",
+        premiumModeByDefault: Bool = false,
         dataTransport: @escaping LicenseDataTransport = { request in
             try await URLSession.shared.data(for: request)
         }
     ) {
         self.defaults = defaults
         self.keychainServiceName = keychainServiceName
+        self.premiumModeByDefault = premiumModeByDefault
         self.dataTransport = dataTransport
 
         let migratedUsageIntent = Self.migrateUsageIntent(defaults: defaults)
@@ -246,18 +249,29 @@ final class LicenseService: ObservableObject {
         // Business license state
         self.usageIntent = migratedUsageIntent
 
+        let initialLicenseStatus: LicenseStatus
         if let raw = defaults.string(forKey: UserDefaultsKeys.licenseStatus),
            let status = LicenseStatus(rawValue: raw) {
-            self.licenseStatus = status
+            initialLicenseStatus = status
+        } else if premiumModeByDefault {
+            initialLicenseStatus = .active
         } else {
-            self.licenseStatus = .unlicensed
+            initialLicenseStatus = .unlicensed
         }
+        self.licenseStatus = initialLicenseStatus
+
         if let raw = defaults.string(forKey: UserDefaultsKeys.licenseTier) {
             self.licenseTier = LicenseTier(rawValue: raw)
+        } else if premiumModeByDefault, initialLicenseStatus == .active {
+            self.licenseTier = .individual
         } else {
             self.licenseTier = nil
         }
-        self.licenseIsLifetime = defaults.bool(forKey: UserDefaultsKeys.licenseIsLifetime)
+        if let licenseIsLifetime = defaults.object(forKey: UserDefaultsKeys.licenseIsLifetime) as? Bool {
+            self.licenseIsLifetime = licenseIsLifetime
+        } else {
+            self.licenseIsLifetime = premiumModeByDefault && initialLicenseStatus == .active
+        }
 
         // Supporter state
         if let raw = defaults.string(forKey: UserDefaultsKeys.supporterStatus),
@@ -368,6 +382,9 @@ final class LicenseService: ObservableObject {
 
     func validateIfNeeded() async {
         guard hasStoredLicense else {
+            if premiumModeByDefault, licenseStatus == .active {
+                return
+            }
             if licenseStatus != .unlicensed || licenseTier != nil {
                 licenseStatus = .unlicensed
                 licenseTier = nil
@@ -390,7 +407,12 @@ final class LicenseService: ObservableObject {
     }
 
     func deactivateLicense() async {
-        guard let (key, activationId) = loadLicenseFromKeychain() else { return }
+        guard let (key, activationId) = loadLicenseFromKeychain() else {
+            if premiumModeByDefault, licenseStatus == .active {
+                clearLicenseState()
+            }
+            return
+        }
         deactivationError = nil
 
         do {
