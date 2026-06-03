@@ -69,6 +69,32 @@ final class PluginManifestValidationTests: XCTestCase {
         }
     }
 
+    func testSonioxFinalTextMergeAvoidsSingleCharacterOverlap() {
+        XCTAssertEqual(
+            mergeSonioxFinalText(existing: "to", incoming: " open"),
+            "to open"
+        )
+        XCTAssertEqual(
+            mergeSonioxFinalText(existing: "I went to", incoming: "to open"),
+            "I went to open"
+        )
+    }
+
+    func testSonioxFinalTextMergePreservesTokenSpacingForHebrewAndPunctuation() {
+        XCTAssertEqual(
+            mergeSonioxFinalText(existing: "בדיקה קצ", incoming: "ת ארוך"),
+            "בדיקה קצת ארוך"
+        )
+        XCTAssertEqual(
+            mergeSonioxFinalText(existing: "מה שלומכם", incoming: "?"),
+            "מה שלומכם?"
+        )
+        XCTAssertEqual(
+            mergeSonioxFinalText(existing: "אני עושה פה", incoming: " טקסט"),
+            "אני עושה פה טקסט"
+        )
+    }
+
     func testAppleSiliconOnlyPluginsDeclareArm64Compatibility() throws {
         let manifestPaths = [
             "TypeWhisperPluginSDK/Plugins/WhisperKitPlugin/manifest.json",

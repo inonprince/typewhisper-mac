@@ -164,7 +164,7 @@ final class StreamingHandlerTests: XCTestCase {
         static var pluginId: String { "com.typewhisper.mock.live" }
         static var pluginName: String { "Mock Live" }
 
-        var providerId: String { "mock-live" }
+        let providerId: String
         var providerDisplayName: String { "Mock Live" }
         var isConfigured: Bool { true }
         var transcriptionModels: [PluginModelInfo] { [] }
@@ -174,6 +174,16 @@ final class StreamingHandlerTests: XCTestCase {
         var supportedLanguages: [String] { ["en"] }
         let session = MockLiveSession()
         private(set) var lastPrompt: String?
+
+        override init() {
+            self.providerId = "mock-live"
+            super.init()
+        }
+
+        init(providerId: String) {
+            self.providerId = providerId
+            super.init()
+        }
 
         func activate(host: HostServices) {}
         func deactivate() {}
@@ -270,6 +280,8 @@ final class StreamingHandlerTests: XCTestCase {
         private var appendedChunkSizes: [Int] = []
         private var onProgress: (@Sendable (String) -> Bool)?
         private var progressUpdates: [String] = []
+        private var finishDelay: Duration?
+        private var cancelCallCount = 0
 
         func setOnProgress(_ onProgress: @escaping @Sendable (String) -> Bool) {
             self.onProgress = onProgress
@@ -277,6 +289,10 @@ final class StreamingHandlerTests: XCTestCase {
 
         func setProgressUpdates(_ progressUpdates: [String]) {
             self.progressUpdates = progressUpdates
+        }
+
+        func setFinishDelay(_ finishDelay: Duration?) {
+            self.finishDelay = finishDelay
         }
 
         func appendAudio(samples: [Float]) async throws {
@@ -291,13 +307,22 @@ final class StreamingHandlerTests: XCTestCase {
         }
 
         func finish() async throws -> PluginTranscriptionResult {
-            PluginTranscriptionResult(text: "finished", detectedLanguage: "en")
+            if let finishDelay {
+                try await Task.sleep(for: finishDelay)
+            }
+            return PluginTranscriptionResult(text: "finished", detectedLanguage: "en")
         }
 
-        func cancel() async {}
+        func cancel() async {
+            cancelCallCount += 1
+        }
 
         func recordedChunks() -> [Int] {
             appendedChunkSizes
+        }
+
+        func cancelCount() -> Int {
+            cancelCallCount
         }
     }
 
@@ -852,6 +877,143 @@ final class StreamingHandlerTests: XCTestCase {
         let recorded = await plugin.session.recordedChunks()
         XCTAssertEqual(recorded, chunks.map(\.count))
         XCTAssertEqual(plugin.lastPrompt, "Live Terms")
+    }
+
+    func testLiveSessionFinishTimeoutCancelsSessionAndReturnsNoLiveResult() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let plugin = MockLivePlugin()
+        await plugin.session.setFinishDelay(.seconds(30))
+        PluginManager.shared = PluginManager(appSupportDirectory: appSupportDirectory)
+        PluginManager.shared.loadedPlugins = [
+            LoadedPlugin(
+                manifest: PluginManifest(
+                    id: "com.typewhisper.mock.live",
+                    name: "Mock Live",
+                    version: "1.0.0",
+                    principalClass: "MockLivePlugin",
+                    requiresAPIKey: false
+                ),
+                instance: plugin,
+                bundle: Bundle.main,
+                sourceURL: appSupportDirectory,
+                isEnabled: true
+            )
+        ]
+
+        let modelManager = ModelManagerService()
+        modelManager.selectProvider(plugin.providerId)
+
+        let handler = StreamingHandler(
+            modelManager: modelManager,
+            bufferProvider: { [] },
+            recentBufferProvider: { _ in [] },
+            bufferDeltaProvider: { _ in ([], 0) },
+            bufferedDurationProvider: { 0.5 }
+        )
+
+        var activeChecks = 0
+        handler.start(
+            streamPrompt: "Live Terms",
+            engineOverrideId: plugin.providerId,
+            selectedProviderId: plugin.providerId,
+            languageSelection: .exact("en"),
+            task: .transcribe,
+            cloudModelOverride: nil,
+            allowLiveTranscription: true,
+            stateCheck: {
+                activeChecks += 1
+                return activeChecks <= 2
+            }
+        )
+
+        try await Task.sleep(for: .milliseconds(450))
+        let startTime = CFAbsoluteTimeGetCurrent()
+        let result = await handler.finish()
+        let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+
+        XCTAssertNil(result)
+        XCTAssertLessThan(elapsed, 4.0)
+        let cancelCount = await plugin.session.cancelCount()
+        XCTAssertGreaterThan(cancelCount, 0)
+    }
+
+    func testSonioxLiveSessionFinishTimeoutUsesCachedPreviewResult() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let plugin = MockLivePlugin(providerId: "soniox")
+        await plugin.session.setFinishDelay(.seconds(30))
+        await plugin.session.setProgressUpdates(["one two three four"])
+        PluginManager.shared = PluginManager(appSupportDirectory: appSupportDirectory)
+        PluginManager.shared.loadedPlugins = [
+            LoadedPlugin(
+                manifest: PluginManifest(
+                    id: "com.typewhisper.mock.live",
+                    name: "Mock Live",
+                    version: "1.0.0",
+                    principalClass: "MockLivePlugin",
+                    requiresAPIKey: false
+                ),
+                instance: plugin,
+                bundle: Bundle.main,
+                sourceURL: appSupportDirectory,
+                isEnabled: true
+            )
+        ]
+
+        let modelManager = ModelManagerService()
+        modelManager.selectProvider(plugin.providerId)
+
+        let chunks = [Array(repeating: Float(0.3), count: 4000)]
+        let indexLock = NSLock()
+        var index = 0
+        var nextOffset = 0
+
+        let handler = StreamingHandler(
+            modelManager: modelManager,
+            bufferProvider: { [] },
+            recentBufferProvider: { _ in [] },
+            bufferDeltaProvider: { _ in
+                indexLock.lock()
+                defer { indexLock.unlock() }
+                guard index < chunks.count else {
+                    return ([], nextOffset)
+                }
+                let chunk = chunks[index]
+                index += 1
+                nextOffset += chunk.count
+                return (chunk, nextOffset)
+            },
+            bufferedDurationProvider: { 0.5 }
+        )
+
+        var activeChecks = 0
+        handler.start(
+            streamPrompt: "Live Terms",
+            engineOverrideId: plugin.providerId,
+            selectedProviderId: plugin.providerId,
+            languageSelection: .exact("en"),
+            task: .transcribe,
+            cloudModelOverride: nil,
+            allowLiveTranscription: true,
+            stateCheck: {
+                activeChecks += 1
+                return activeChecks <= 2
+            }
+        )
+
+        try await Task.sleep(for: .milliseconds(450))
+        let startTime = CFAbsoluteTimeGetCurrent()
+        let result = await handler.finish()
+        let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+
+        XCTAssertEqual(result?.text, "1 2 3 4")
+        XCTAssertEqual(result?.engineUsed, "soniox")
+        XCTAssertLessThan(elapsed, 1.5)
+        let cancelCount = await plugin.session.cancelCount()
+        XCTAssertGreaterThan(cancelCount, 0)
     }
 
     func testLiveSessionProgressAllowsProviderCorrections() async throws {

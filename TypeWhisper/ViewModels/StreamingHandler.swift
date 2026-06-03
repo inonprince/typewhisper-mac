@@ -22,6 +22,8 @@ final class StreamingHandler: @unchecked Sendable {
     private static let livePreviewAnalysisFrameDuration: TimeInterval = 0.1
     private static let livePreviewSpeechRMSFloor: Float = 0.004
     private static let livePreviewSustainedSilenceDuration: TimeInterval = 1.4
+    private static let liveSessionFinishTimeout: Duration = .seconds(2)
+    private static let sonioxCachedLiveSessionFinishTimeout: Duration = .milliseconds(400)
 
     private struct LivePreviewAudioActivity {
         var duration: TimeInterval
@@ -177,24 +179,39 @@ final class StreamingHandler: @unchecked Sendable {
         streamingTask?.cancel()
         streamingTask = nil
 
-        guard let handle = sharedState.withLock({ $0.liveSessionHandle }) else {
+        guard let handle = sharedState.withLock({ state in
+            let handle = state.liveSessionHandle
+            state.liveSessionHandle = nil
+            return handle
+        }) else {
             clearStreamingState(notifyStreamingStopped: true)
             return nil
         }
 
         let delta = nextBufferDelta()
+        let finishStartTime = CFAbsoluteTimeGetCurrent()
+        let finishTimeout = Self.liveSessionFinishTimeout(
+            providerId: handle.providerId,
+            hasCachedText: cachedLiveTranscriptText() != nil
+        )
+        let finishContext = sharedState.withLock { state in
+            (
+                language: state.configuredLanguage,
+                languageCandidates: state.configuredLanguageCandidates,
+                task: state.task,
+                normalizeNumbers: state.normalizeNumbers
+            )
+        }
 
         do {
-            if !delta.samples.isEmpty {
-                try await handle.session.appendAudio(samples: delta.samples)
-            }
-            let result = try await modelManager.finishLiveTranscriptionSession(
+            let result = try await finishLiveSession(
                 handle,
-                bufferedDuration: bufferedDurationProvider(),
-                language: sharedState.withLock { $0.configuredLanguage },
-                languageCandidates: sharedState.withLock { $0.configuredLanguageCandidates },
-                task: sharedState.withLock { $0.task },
-                normalizeNumbers: sharedState.withLock { $0.normalizeNumbers }
+                trailingSamples: delta.samples,
+                timeout: finishTimeout,
+                language: finishContext.language,
+                languageCandidates: finishContext.languageCandidates,
+                task: finishContext.task,
+                normalizeNumbers: finishContext.normalizeNumbers
             )
             clearStreamingState(notifyStreamingStopped: true)
 
@@ -204,10 +221,101 @@ final class StreamingHandler: @unchecked Sendable {
             return result
         } catch {
             logger.warning("Finalizing live transcription failed: \(error.localizedDescription)")
+            let cachedResult = cachedLiveTranscriptionResult(
+                providerId: handle.providerId,
+                processingTime: CFAbsoluteTimeGetCurrent() - finishStartTime,
+                language: finishContext.language,
+                languageCandidates: finishContext.languageCandidates,
+                task: finishContext.task,
+                normalizeNumbers: finishContext.normalizeNumbers
+            )
             await modelManager.cancelLiveTranscriptionSession(handle)
             clearStreamingState(notifyStreamingStopped: true)
+            if let cachedResult {
+                logger.info("Using cached live transcript after finalization failed providerId=\(handle.providerId, privacy: .public)")
+                return cachedResult
+            }
             return nil
         }
+    }
+
+    @MainActor
+    private func finishLiveSession(
+        _ handle: ModelManagerService.LiveTranscriptionSessionHandle,
+        trailingSamples: [Float],
+        timeout: Duration,
+        language: String?,
+        languageCandidates: [String],
+        task: TranscriptionTask,
+        normalizeNumbers: Bool?
+    ) async throws -> TranscriptionResult {
+        if !trailingSamples.isEmpty {
+            try await handle.session.appendAudio(samples: trailingSamples)
+        }
+
+        let bufferedDuration = bufferedDurationProvider()
+        let finishTask = Task { @MainActor [modelManager] in
+            try await modelManager.finishLiveTranscriptionSession(
+                handle,
+                bufferedDuration: bufferedDuration,
+                language: language,
+                languageCandidates: languageCandidates,
+                task: task,
+                normalizeNumbers: normalizeNumbers
+            )
+        }
+        let timeoutTask = Task { [finishTask, modelManager] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            logger.warning("Live transcription finalization exceeded timeout; cancelling live session")
+            finishTask.cancel()
+            await modelManager.cancelLiveTranscriptionSession(handle)
+        }
+
+        do {
+            let result = try await finishTask.value
+            timeoutTask.cancel()
+            return result
+        } catch {
+            timeoutTask.cancel()
+            throw error
+        }
+    }
+
+    private nonisolated static func liveSessionFinishTimeout(providerId: String, hasCachedText: Bool) -> Duration {
+        if hasCachedText, providerId == "soniox" {
+            return sonioxCachedLiveSessionFinishTimeout
+        }
+        return liveSessionFinishTimeout
+    }
+
+    private func cachedLiveTranscriptText() -> String? {
+        let text = sharedState.withLock { $0.confirmedStreamingText }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    private func cachedLiveTranscriptionResult(
+        providerId: String,
+        processingTime: TimeInterval,
+        language: String?,
+        languageCandidates: [String],
+        task: TranscriptionTask,
+        normalizeNumbers: Bool?
+    ) -> TranscriptionResult? {
+        guard let text = cachedLiveTranscriptText() else { return nil }
+        return TranscriptionNormalizationService.normalizeResult(
+            text: text,
+            detectedLanguage: nil,
+            configuredLanguage: language,
+            configuredLanguageCandidates: languageCandidates,
+            duration: bufferedDurationProvider(),
+            processingTime: max(processingTime, 0.001),
+            engineUsed: providerId,
+            segments: [],
+            task: task,
+            normalizeNumbers: normalizeNumbers
+        )
     }
 
     @MainActor

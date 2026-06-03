@@ -137,6 +137,14 @@ struct GeneralSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(String(localized: "Recording")) {
+                Toggle(String(localized: "Require double Escape to cancel recording"), isOn: $dictation.doubleEscapeCancelEnabled)
+
+                Text(String(localized: "When enabled, the first Escape press shows a warning during recording and the second press cancels. When disabled, Escape cancels recording immediately."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section(String(localized: "Appearance")) {
                 Picker(String(localized: "App visibility"), selection: Binding(
                     get: { appVisibilityMode },

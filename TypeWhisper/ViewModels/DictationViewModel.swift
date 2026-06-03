@@ -136,6 +136,9 @@ final class DictationViewModel: ObservableObject {
             applyEffectiveMicrophoneBoostToAudioService()
         }
     }
+    @Published var doubleEscapeCancelEnabled: Bool {
+        didSet { Self.persistDoubleEscapeCancelEnabled(doubleEscapeCancelEnabled) }
+    }
     @Published var spokenFeedbackEnabled: Bool {
         didSet { speechFeedbackService.spokenFeedbackEnabled = spokenFeedbackEnabled }
     }
@@ -364,6 +367,7 @@ final class DictationViewModel: ObservableObject {
         self.mediaPauseEnabled = UserDefaults.standard.bool(forKey: UserDefaultsKeys.mediaPauseEnabled)
         self.transcribeShortQuietClipsAggressively = Self.loadTranscribeShortQuietClipsAggressively()
         self.microphoneBoostEnabled = Self.loadMicrophoneBoostEnabled()
+        self.doubleEscapeCancelEnabled = Self.loadDoubleEscapeCancelEnabled()
         self.spokenFeedbackEnabled = UserDefaults.standard.bool(forKey: UserDefaultsKeys.spokenFeedbackEnabled)
         self.indicatorStyle = Self.loadIndicatorStyle()
         self.notchIndicatorVisibility = UserDefaults.standard.string(forKey: UserDefaultsKeys.notchIndicatorVisibility)
@@ -483,6 +487,14 @@ final class DictationViewModel: ObservableObject {
 
     nonisolated static func persistMicrophoneBoostEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: UserDefaultsKeys.microphoneBoostEnabled)
+    }
+
+    nonisolated static func loadDoubleEscapeCancelEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: UserDefaultsKeys.doubleEscapeCancelEnabled) as? Bool ?? true
+    }
+
+    nonisolated static func persistDoubleEscapeCancelEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
     }
 
     nonisolated static func indicatorTranscriptPreviewFontSize(for style: IndicatorStyle, offset: Int) -> CGFloat {
@@ -721,7 +733,7 @@ final class DictationViewModel: ObservableObject {
 
     private func setupBindings() {
         hotkeyService.onDictationStart = { [weak self] requestTimestamp in
-            self?.startRecording(requestUptimeNanoseconds: requestTimestamp)
+            self?.handleDictationStartHotkey(requestUptimeNanoseconds: requestTimestamp)
         }
 
         hotkeyService.onDictationStop = { [weak self] in
@@ -729,7 +741,10 @@ final class DictationViewModel: ObservableObject {
         }
 
         hotkeyService.onWorkflowDictationStart = { [weak self] workflowId, requestTimestamp in
-            self?.startRecording(forcedWorkflowId: workflowId, requestUptimeNanoseconds: requestTimestamp)
+            self?.handleWorkflowDictationStartHotkey(
+                workflowId: workflowId,
+                requestUptimeNanoseconds: requestTimestamp
+            )
         }
 
         hotkeyService.onWorkflowTextProcessing = { [weak self] workflowId in
@@ -737,7 +752,7 @@ final class DictationViewModel: ObservableObject {
         }
 
         hotkeyService.onCancelPressed = { [weak self] in
-            self?.handleCancelHotkey()
+            self?.handleCancelHotkey() ?? false
         }
 
         hotkeyService.onPushToTalkInterruption = { [weak self] in
@@ -806,19 +821,23 @@ final class DictationViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
-    func handleCancelHotkey() {
+    @discardableResult
+    func handleCancelHotkey() -> Bool {
         switch state {
         case .recording:
-            if recordingCancelWarningActive {
+            if !doubleEscapeCancelEnabled {
+                return cancelCurrentOperation()
+            } else if recordingCancelWarningActive {
                 recordingCancelWarningActive = false
-                cancelCurrentOperation()
+                return cancelCurrentOperation()
             } else {
                 recordingCancelWarningActive = true
+                return true
             }
         case .processing:
-            cancelCurrentOperation()
+            return cancelCurrentOperation()
         default:
-            break
+            return false
         }
     }
 
@@ -826,23 +845,46 @@ final class DictationViewModel: ObservableObject {
         recordingCancelWarningActive = false
     }
 
-    private func cancelCurrentOperation() {
+    private func cancelCurrentOperation() -> Bool {
         let cancelledMessage = String(localized: "Cancelled")
 
         switch state {
         case .recording:
-            guard !isStopInFlight else { return }
+            guard !isStopInFlight else { return false }
             abortActiveRecordingImmediately(sessionMessage: cancelledMessage)
             showNotchFeedback(message: cancelledMessage, icon: "xmark.circle", duration: 1.5)
+            return true
         case .processing:
             cancelActiveDictationSessionIfNeeded(message: cancelledMessage)
             transcriptionTask?.cancel()
             transcriptionTask = nil
             audioRecordingService.discardActiveRecoveryRecording()
             showNotchFeedback(message: cancelledMessage, icon: "xmark.circle", duration: 1.5)
+            return true
         default:
-            break
+            return false
         }
+    }
+
+    private func handleDictationStartHotkey(requestUptimeNanoseconds: UInt64) {
+        guard !stopExistingRecordingForDictationHotkeyIfNeeded() else { return }
+        startRecording(requestUptimeNanoseconds: requestUptimeNanoseconds)
+    }
+
+    private func handleWorkflowDictationStartHotkey(workflowId: UUID, requestUptimeNanoseconds: UInt64) {
+        guard !stopExistingRecordingForDictationHotkeyIfNeeded() else { return }
+        startRecording(forcedWorkflowId: workflowId, requestUptimeNanoseconds: requestUptimeNanoseconds)
+    }
+
+    @discardableResult
+    private func stopExistingRecordingForDictationHotkeyIfNeeded() -> Bool {
+        guard state == .recording else { return false }
+
+        if !isStopInFlight {
+            stopDictation()
+        }
+        hotkeyService.cancelDictation()
+        return true
     }
 
     private func startRecording(
@@ -1121,6 +1163,8 @@ final class DictationViewModel: ObservableObject {
             if let sessionID {
                 failDictationSession(id: sessionID, error: discardMessage)
             }
+            isStopInFlight = false
+            hotkeyService.cancelDictation()
             showNotchFeedback(
                 message: discardMessage,
                 icon: "xmark.circle",
@@ -1129,12 +1173,10 @@ final class DictationViewModel: ObservableObject {
             return
         }
 
-        let liveSessionResult = await streamingHandler.finish()
         lastStreamingParams = nil
         stopRecordingTimer()
         let previewText = partialText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasPreviewText = !previewText.isEmpty
-        let hasConfirmedText = hasConfirmedTranscriptionResultText(liveSessionResult)
 
         if !partialText.isEmpty {
             let elapsed = recordingStartTime.map { Date().timeIntervalSince($0) } ?? 0
@@ -1145,6 +1187,8 @@ final class DictationViewModel: ObservableObject {
             )))
         }
 
+        let liveSessionResult = await streamingHandler.finish()
+        let hasConfirmedText = hasConfirmedTranscriptionResultText(liveSessionResult)
         let stopPolicy = AudioRecordingService.StopPolicy.finalizeShortSpeech()
         var samples = await audioRecordingService.stopRecording(policy: stopPolicy)
         let peakLevel = audioRecordingService.peakRawAudioLevel
@@ -1168,6 +1212,8 @@ final class DictationViewModel: ObservableObject {
             if let sessionID {
                 failDictationSession(id: sessionID, error: errorMessage)
             }
+            isStopInFlight = false
+            hotkeyService.cancelDictation()
             showNotchFeedback(
                 message: errorMessage,
                 icon: "waveform.badge.exclamationmark",
@@ -1181,6 +1227,8 @@ final class DictationViewModel: ObservableObject {
             if let sessionID {
                 failDictationSession(id: sessionID, error: errorMessage)
             }
+            isStopInFlight = false
+            hotkeyService.cancelDictation()
             showNotchFeedback(
                 message: errorMessage,
                 icon: "mic.slash",

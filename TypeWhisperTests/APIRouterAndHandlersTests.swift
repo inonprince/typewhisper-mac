@@ -2859,6 +2859,205 @@ final class APIRouterAndHandlersTests: XCTestCase {
     }
 
     @MainActor
+    func testDictationStartHotkeyStopsExistingWorkflowRecordingWhenHotkeyStateIsOutOfSync() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        var dictationContext: DictationContext?
+        defer {
+            dictationContext = nil
+            TestSupport.remove(appSupportDirectory)
+        }
+
+        dictationContext = Self.makeDictationContext(appSupportDirectory: appSupportDirectory)
+        let context = try XCTUnwrap(dictationContext)
+        let workflow = try XCTUnwrap(context.workflowService.addWorkflow(
+            name: "Workflow Dictation",
+            template: .dictation,
+            trigger: .hotkey(UnifiedHotkey(
+                keyCode: 0x00,
+                modifierFlags: NSEvent.ModifierFlags([.command, .option]).rawValue,
+                isFn: false
+            ))
+        ))
+
+        var startCount = 0
+        let stopCalled = expectation(description: "existing recording stopped")
+        context.audioRecordingService.hasMicrophonePermissionOverride = true
+        context.audioRecordingService.inputAvailabilityOverride = { _ in true }
+        context.audioRecordingService.startRecordingOverride = {
+            startCount += 1
+        }
+        context.audioRecordingService.stopRecordingOverride = { policy in
+            XCTAssertNotEqual(policy.logDescription, AudioRecordingService.StopPolicy.immediate.logDescription)
+            stopCalled.fulfill()
+            return []
+        }
+        context.textInsertionService.captureActiveAppOverride = {
+            ("Notes", "com.apple.Notes", nil)
+        }
+
+        context.hotkeyService.onWorkflowDictationStart?(
+            workflow.id,
+            DispatchTime.now().uptimeNanoseconds
+        )
+
+        XCTAssertEqual(startCount, 1)
+        XCTAssertEqual(context.dictationViewModel.state, .recording)
+        XCTAssertEqual(context.dictationViewModel.activeRuleName, "Workflow Dictation")
+
+        context.hotkeyService.cancelDictation()
+        context.hotkeyService.onDictationStart?(DispatchTime.now().uptimeNanoseconds)
+
+        await fulfillment(of: [stopCalled], timeout: 1.0)
+        XCTAssertEqual(startCount, 1)
+    }
+
+    @MainActor
+    func testDictationStartHotkeyConsumedAsStopResetsHotkeyState() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        var dictationContext: DictationContext?
+        defer {
+            dictationContext = nil
+            TestSupport.remove(appSupportDirectory)
+        }
+
+        dictationContext = Self.makeDictationContext(appSupportDirectory: appSupportDirectory)
+        let context = try XCTUnwrap(dictationContext)
+        context.hotkeyService.setHotkeyForTesting(spaceHotkey(), for: .toggle)
+
+        var startCount = 0
+        let stopCalled = expectation(description: "api-started recording stopped by hotkey")
+        context.audioRecordingService.hasMicrophonePermissionOverride = true
+        context.audioRecordingService.inputAvailabilityOverride = { _ in true }
+        context.audioRecordingService.startRecordingOverride = {
+            startCount += 1
+        }
+        context.audioRecordingService.stopRecordingOverride = { _ in
+            stopCalled.fulfill()
+            return []
+        }
+        context.textInsertionService.captureActiveAppOverride = {
+            ("Notes", "com.apple.Notes", nil)
+        }
+
+        _ = context.dictationViewModel.apiStartRecording()
+        XCTAssertEqual(startCount, 1)
+        XCTAssertEqual(context.dictationViewModel.state, .recording)
+
+        let keyDown = try makeKeyboardEvent(keyCode: 0x31, keyDown: true)
+        let keyUp = try makeKeyboardEvent(keyCode: 0x31, keyDown: false)
+
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(keyDown, source: .monitor))
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(keyUp, source: .monitor))
+
+        await fulfillment(of: [stopCalled], timeout: 1.0)
+        XCTAssertEqual(startCount, 1)
+
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(keyDown, source: .monitor))
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(keyUp, source: .monitor))
+
+        XCTAssertEqual(startCount, 2)
+        XCTAssertEqual(context.dictationViewModel.state, .recording)
+    }
+
+    @MainActor
+    func testWorkflowHotkeyRecordingCanBeStoppedByWorkflowHotkeyGlobalHotkeyAndEscape() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        var dictationContext: DictationContext?
+        defer {
+            dictationContext = nil
+            TestSupport.remove(appSupportDirectory)
+        }
+
+        dictationContext = Self.makeDictationContext(appSupportDirectory: appSupportDirectory)
+        let context = try XCTUnwrap(dictationContext)
+        let workflowHotkey = UnifiedHotkey(
+            keyCode: 0x00,
+            modifierFlags: NSEvent.ModifierFlags([.command, .option]).rawValue,
+            isFn: false
+        )
+        let globalHotkey = UnifiedHotkey(
+            keyCode: 0x01,
+            modifierFlags: NSEvent.ModifierFlags([.command, .option]).rawValue,
+            isFn: false
+        )
+        let workflow = try XCTUnwrap(context.workflowService.addWorkflow(
+            name: "Workflow Dictation",
+            template: .dictation,
+            trigger: .hotkey(workflowHotkey)
+        ))
+        context.hotkeyService.registerWorkflowHotkeys([
+            (id: workflow.id, hotkey: workflowHotkey, behavior: .startDictation)
+        ])
+        context.hotkeyService.setHotkeyForTesting(globalHotkey, for: .toggle)
+
+        var startCount = 0
+        var stopPolicies: [String] = []
+        context.audioRecordingService.hasMicrophonePermissionOverride = true
+        context.audioRecordingService.inputAvailabilityOverride = { _ in true }
+        context.audioRecordingService.startRecordingOverride = {
+            startCount += 1
+        }
+        context.audioRecordingService.stopRecordingOverride = { policy in
+            stopPolicies.append(policy.logDescription)
+            return []
+        }
+        context.textInsertionService.captureActiveAppOverride = {
+            ("Notes", "com.apple.Notes", nil)
+        }
+
+        let workflowDown = try makeKeyboardEvent(keyCode: 0x00, keyDown: true, flags: [.maskCommand, .maskAlternate])
+        let workflowUp = try makeKeyboardEvent(keyCode: 0x00, keyDown: false, flags: [.maskCommand, .maskAlternate])
+        let globalDown = try makeKeyboardEvent(keyCode: 0x01, keyDown: true, flags: [.maskCommand, .maskAlternate])
+        let globalUp = try makeKeyboardEvent(keyCode: 0x01, keyDown: false, flags: [.maskCommand, .maskAlternate])
+        let escape = try makeKeyboardEvent(keyCode: 0x35, keyDown: true, flags: [])
+
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(workflowDown, source: .monitor))
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(workflowUp, source: .monitor))
+        XCTAssertEqual(startCount, 1)
+        XCTAssertEqual(context.dictationViewModel.state, .recording)
+
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(workflowDown, source: .monitor))
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(workflowUp, source: .monitor))
+        for _ in 0..<20 {
+            if !stopPolicies.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(stopPolicies.count, 1)
+
+        context.dictationViewModel.state = .idle
+        context.hotkeyService.cancelDictation()
+        stopPolicies.removeAll()
+
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(workflowDown, source: .monitor))
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(workflowUp, source: .monitor))
+        XCTAssertEqual(startCount, 2)
+
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(globalDown, source: .monitor))
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(globalUp, source: .monitor))
+        for _ in 0..<20 {
+            if !stopPolicies.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(stopPolicies.count, 1)
+
+        context.dictationViewModel.state = .idle
+        context.hotkeyService.cancelDictation()
+        stopPolicies.removeAll()
+        context.dictationViewModel.doubleEscapeCancelEnabled = false
+
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(workflowDown, source: .monitor))
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(workflowUp, source: .monitor))
+        XCTAssertEqual(startCount, 3)
+
+        XCTAssertTrue(context.hotkeyService.processEventForTesting(escape, source: .monitor))
+        for _ in 0..<20 {
+            if stopPolicies.contains(AudioRecordingService.StopPolicy.immediate.logDescription) { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(stopPolicies, [AudioRecordingService.StopPolicy.immediate.logDescription])
+    }
+
+    @MainActor
     func testApiStartRecording_ignoresLegacyBundleProfileBeforeDeferredMetadataCapture() async throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
         var dictationContext: DictationContext?
@@ -4457,6 +4656,14 @@ final class APIRouterAndHandlersTests: XCTestCase {
         )
     }
 
+    private static func restoreUserDefault(_ value: Any?, forKey key: String) {
+        if let value {
+            UserDefaults.standard.set(value, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
     private static func restoreSelectedInputDeviceUID(_ value: Any?) {
         if let value {
             UserDefaults.standard.set(value, forKey: UserDefaultsKeys.selectedInputDeviceUID)
@@ -4465,12 +4672,25 @@ final class APIRouterAndHandlersTests: XCTestCase {
         }
     }
 
-    private static func restoreUserDefault(_ value: Any?, forKey key: String) {
-        if let value {
-            UserDefaults.standard.set(value, forKey: key)
-        } else {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
+    private func makeKeyboardEvent(
+        keyCode: UInt16,
+        keyDown: Bool,
+        flags: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand]
+    ) throws -> NSEvent {
+        let event = try XCTUnwrap(
+            CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(keyCode), keyDown: keyDown)
+        )
+        event.flags = flags
+        return try XCTUnwrap(NSEvent(cgEvent: event))
+    }
+
+    @MainActor
+    private func spaceHotkey() -> UnifiedHotkey {
+        UnifiedHotkey(
+            keyCode: 0x31,
+            modifierFlags: NSEvent.ModifierFlags([.control, .option, .shift, .command]).rawValue,
+            isFn: false
+        )
     }
 
     private static func jsonObject(_ response: HTTPResponse) throws -> [String: Any] {
@@ -5970,17 +6190,20 @@ final class APIRouterAndHandlersTests: XCTestCase {
     @MainActor
     func testHandleCancelHotkey_firstEscapeDuringRecordingShowsWarningWithoutCancelling() throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        let originalDoubleEscapeDefault = UserDefaults.standard.object(forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
         var dictationContext: DictationContext?
         defer {
             dictationContext = nil
+            Self.restoreUserDefault(originalDoubleEscapeDefault, forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
             TestSupport.remove(appSupportDirectory)
         }
 
         dictationContext = Self.makeDictationContext(appSupportDirectory: appSupportDirectory)
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.state = .recording
+        context.dictationViewModel.doubleEscapeCancelEnabled = true
 
-        context.dictationViewModel.handleCancelHotkey()
+        XCTAssertTrue(context.dictationViewModel.handleCancelHotkey())
 
         XCTAssertEqual(context.dictationViewModel.state, .recording)
         XCTAssertEqual(
@@ -5993,18 +6216,47 @@ final class APIRouterAndHandlersTests: XCTestCase {
     @MainActor
     func testHandleCancelHotkey_secondEscapeDuringRecordingCancels() throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        let originalDoubleEscapeDefault = UserDefaults.standard.object(forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
         var dictationContext: DictationContext?
         defer {
             dictationContext = nil
+            Self.restoreUserDefault(originalDoubleEscapeDefault, forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
             TestSupport.remove(appSupportDirectory)
         }
 
         dictationContext = Self.makeDictationContext(appSupportDirectory: appSupportDirectory)
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.state = .recording
+        context.dictationViewModel.doubleEscapeCancelEnabled = true
 
-        context.dictationViewModel.handleCancelHotkey()
-        context.dictationViewModel.handleCancelHotkey()
+        XCTAssertTrue(context.dictationViewModel.handleCancelHotkey())
+        XCTAssertTrue(context.dictationViewModel.handleCancelHotkey())
+
+        XCTAssertEqual(context.dictationViewModel.state, .inserting)
+        XCTAssertNil(context.dictationViewModel.recordingCancelWarningMessage)
+        XCTAssertEqual(
+            context.dictationViewModel.actionFeedbackMessage,
+            try TestSupport.localizedCatalogValueForCurrentLocale(for: "Cancelled")
+        )
+    }
+
+    @MainActor
+    func testHandleCancelHotkey_singleEscapeDuringRecordingCancelsWhenDoubleEscapeDisabled() throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        let originalDoubleEscapeDefault = UserDefaults.standard.object(forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
+        var dictationContext: DictationContext?
+        defer {
+            dictationContext = nil
+            Self.restoreUserDefault(originalDoubleEscapeDefault, forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
+            TestSupport.remove(appSupportDirectory)
+        }
+
+        dictationContext = Self.makeDictationContext(appSupportDirectory: appSupportDirectory)
+        let context = try XCTUnwrap(dictationContext)
+        context.dictationViewModel.state = .recording
+        context.dictationViewModel.doubleEscapeCancelEnabled = false
+
+        XCTAssertTrue(context.dictationViewModel.handleCancelHotkey())
 
         XCTAssertEqual(context.dictationViewModel.state, .inserting)
         XCTAssertNil(context.dictationViewModel.recordingCancelWarningMessage)
@@ -6017,6 +6269,7 @@ final class APIRouterAndHandlersTests: XCTestCase {
     @MainActor
     func testHandleCancelHotkey_secondEscapeDuringRecordingRestoresAudioThenResumesMediaBeforeImmediateStop() async throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        let originalDoubleEscapeDefault = UserDefaults.standard.object(forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
         var events: [String] = []
         let stopRecordingCalled = expectation(description: "stop recording called")
         let audioDuckingService = MockAudioDuckingService {
@@ -6030,6 +6283,7 @@ final class APIRouterAndHandlersTests: XCTestCase {
         var dictationContext: DictationContext?
         defer {
             dictationContext = nil
+            Self.restoreUserDefault(originalDoubleEscapeDefault, forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
             TestSupport.remove(appSupportDirectory)
         }
 
@@ -6045,6 +6299,7 @@ final class APIRouterAndHandlersTests: XCTestCase {
             return []
         }
         context.dictationViewModel.state = .recording
+        context.dictationViewModel.doubleEscapeCancelEnabled = true
 
         context.dictationViewModel.handleCancelHotkey()
         context.dictationViewModel.handleCancelHotkey()
@@ -6129,15 +6384,18 @@ final class APIRouterAndHandlersTests: XCTestCase {
     @MainActor
     func testRecordingCancelWarningClearsWhenStateLeavesRecording() throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        let originalDoubleEscapeDefault = UserDefaults.standard.object(forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
         var dictationContext: DictationContext?
         defer {
             dictationContext = nil
+            Self.restoreUserDefault(originalDoubleEscapeDefault, forKey: UserDefaultsKeys.doubleEscapeCancelEnabled)
             TestSupport.remove(appSupportDirectory)
         }
 
         dictationContext = Self.makeDictationContext(appSupportDirectory: appSupportDirectory)
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.state = .recording
+        context.dictationViewModel.doubleEscapeCancelEnabled = true
 
         context.dictationViewModel.handleCancelHotkey()
         context.dictationViewModel.state = .processing
@@ -6173,13 +6431,31 @@ final class AudioRecordingServiceInputAvailabilityTests: XCTestCase {
 
 final class HotkeyServiceCompatibilityTests: XCTestCase {
     @MainActor
-    func testEscapeKeyStillInvokesCancelHandlerWithoutSuppression() throws {
+    func testEscapeKeySuppressesEventWhenCancelHandlerHandlesIt() throws {
         let service = HotkeyService()
         service.suspendMonitoring()
 
         var cancelCount = 0
         service.onCancelPressed = {
             cancelCount += 1
+            return true
+        }
+
+        let escape = try makeKeyboardEvent(keyCode: 0x35, keyDown: true, flags: [])
+
+        XCTAssertTrue(service.processEventForTesting(escape, source: .monitor))
+        XCTAssertEqual(cancelCount, 1)
+    }
+
+    @MainActor
+    func testEscapeKeyPassesThroughWhenCancelHandlerDoesNotHandleIt() throws {
+        let service = HotkeyService()
+        service.suspendMonitoring()
+
+        var cancelCount = 0
+        service.onCancelPressed = {
+            cancelCount += 1
+            return false
         }
 
         let escape = try makeKeyboardEvent(keyCode: 0x35, keyDown: true, flags: [])
