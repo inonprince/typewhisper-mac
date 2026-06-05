@@ -676,6 +676,13 @@ struct LicenseSettingsView: View {
     }
 
     private var activeCommercialDescription: String {
+        if license.isDefaultPremiumLicense {
+            return localizedAppText(
+                "This Mac is covered by premium mode on up to \(LicenseService.defaultPremiumDeviceLimit) devices.",
+                de: "Dieser Mac ist durch den Premium-Modus auf bis zu \(LicenseService.defaultPremiumDeviceLimit) Geraete abgedeckt."
+            )
+        }
+
         if let tier = license.licenseTier {
             switch tier {
             case .individual:
@@ -817,6 +824,13 @@ struct LicenseSettingsView: View {
     }
 
     private func activeTierLabel(for tier: LicenseTier) -> String {
+        if license.isDefaultPremiumLicense {
+            return localizedAppText(
+                "(Premium, Lifetime, \(LicenseService.defaultPremiumDeviceLimit) devices)",
+                de: "(Premium, Dauerlizenz, \(LicenseService.defaultPremiumDeviceLimit) Geraete)"
+            )
+        }
+
         let lifetimeSuffix = license.licenseIsLifetime ? localizedAppText(", Lifetime", de: ", Dauerlizenz") : ""
         return "(\(businessTierDisplayName(tier))\(lifetimeSuffix))"
     }

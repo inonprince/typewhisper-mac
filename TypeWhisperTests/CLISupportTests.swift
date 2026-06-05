@@ -319,6 +319,8 @@ final class CLISupportTests: XCTestCase {
         XCTAssertEqual(service.licenseStatus, .active)
         XCTAssertEqual(service.licenseTier, .individual)
         XCTAssertTrue(service.licenseIsLifetime)
+        XCTAssertTrue(service.isDefaultPremiumLicense)
+        XCTAssertEqual(LicenseService.defaultPremiumDeviceLimit, 99)
     }
 
     @MainActor
@@ -342,6 +344,7 @@ final class CLISupportTests: XCTestCase {
         XCTAssertTrue(service.hasCommercialLicense)
         XCTAssertEqual(service.licenseStatus, .active)
         XCTAssertEqual(service.licenseTier, .individual)
+        XCTAssertTrue(service.isDefaultPremiumLicense)
     }
 
     func testLicenseTierInferenceMapsKnownPolarBenefitIDs() {

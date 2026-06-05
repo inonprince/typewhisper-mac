@@ -151,6 +151,7 @@ private let knownPolarBenefitNames = Dictionary(
 @MainActor
 final class LicenseService: ObservableObject {
     nonisolated(unsafe) static var shared: LicenseService!
+    static let defaultPremiumDeviceLimit = 99
 
     private let logger = Logger(subsystem: AppConstants.loggerSubsystem, category: "LicenseService")
     private let validationInterval: TimeInterval = 7 * 24 * 60 * 60 // 7 days
@@ -201,6 +202,9 @@ final class LicenseService: ObservableObject {
 
     var isSupporter: Bool { supporterStatus == .active && supporterTier != nil }
     var hasCommercialLicense: Bool { licenseStatus == .active }
+    var isDefaultPremiumLicense: Bool {
+        premiumModeByDefault && licenseStatus == .active && !hasStoredLicense
+    }
     var supporterClaimProof: SupporterClaimProof? {
         guard supporterStatus == .active,
               let supporterTier,
