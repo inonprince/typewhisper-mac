@@ -398,6 +398,7 @@ private struct SettingsSidebarBadge: View {
 
 struct RecordingSettingsView: View {
     @ObservedObject private var dictation = DictationViewModel.shared
+    @ObservedObject private var settings = SettingsViewModel.shared
     @ObservedObject private var audioDevice = ServiceContainer.shared.audioDeviceService
     @ObservedObject private var pluginManager = PluginManager.shared
     @ObservedObject private var modelManager = ServiceContainer.shared.modelManagerService
@@ -435,6 +436,18 @@ struct RecordingSettingsView: View {
         Form {
             if needsPermissions {
                 PermissionsBanner(dictation: dictation)
+            }
+
+            Section(String(localized: "Spoken Language")) {
+                LanguageSelectionEditor(
+                    selection: $settings.languageSelection,
+                    availableLanguages: settings.availableLanguages,
+                    hintBehavior: LanguageSelectionHintBehavior(engine: settings.activeTranscriptionEngine)
+                )
+
+                Text(String(localized: "Controls push-to-talk dictation, workflows that inherit the global spoken language, and CLI/API defaults when they use app defaults. Recorder and Recovery have separate language settings."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section(String(localized: "Engine")) {
@@ -584,7 +597,7 @@ struct RecordingSettingsView: View {
                     set: { UserDefaults.standard.set($0, forKey: UserDefaultsKeys.appFormattingEnabled) }
                 ))
 
-                Text(String(localized: "Automatically format transcribed text based on the target app. Configure the output format per workflow."))
+                Text(String(localized: "When enabled, TypeWhisper uses target-app rules and available cursor context for smarter insertion. Workflow output format settings still choose the inserted format for each workflow."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -593,7 +606,7 @@ struct RecordingSettingsView: View {
                     set: { UserDefaults.standard.set($0, forKey: UserDefaultsKeys.transcriptionNumberNormalizationEnabled) }
                 ))
 
-                Text(String(localized: "Converts spoken English and German numbers, such as twenty three or dreiundzwanzig, into digits before insertion and export."))
+                Text(String(localized: "Converts spoken numbers in supported languages into digits before insertion and export."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
