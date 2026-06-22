@@ -310,7 +310,7 @@ struct CloudFolderSyncSettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(String(localized: "Cloud Folder Sync"))
                     .font(.headline)
-                Text(String(localized: "Dictionary and snippets"))
+                Text(String(localized: "Dictionary, snippets, workflows, prompts, profiles, and safe settings"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

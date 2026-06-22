@@ -13,6 +13,22 @@ enum UserDataSyncIdentity {
         "snippet:\(encodedKey(normalizedKey(trigger)))"
     }
 
+    static func workflowItemID(id: UUID) -> String {
+        "workflow:\(id.uuidString.lowercased())"
+    }
+
+    static func settingItemID(key: String) -> String {
+        "setting:\(key)"
+    }
+
+    static func promptActionItemID(id: UUID) -> String {
+        "prompt-action:\(id.uuidString.lowercased())"
+    }
+
+    static func profileItemID(id: UUID) -> String {
+        "profile:\(id.uuidString.lowercased())"
+    }
+
     static func normalizedKey(_ value: String) -> String {
         value
             .trimmingCharacters(in: .whitespacesAndNewlines)

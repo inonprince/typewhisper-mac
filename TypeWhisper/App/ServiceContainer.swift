@@ -94,7 +94,11 @@ final class ServiceContainer: ObservableObject {
         snippetService = SnippetService()
         userDataSyncStore = TypeWhisperUserDataSyncStore(
             dictionaryService: dictionaryService,
-            snippetService: snippetService
+            snippetService: snippetService,
+            workflowService: workflowService,
+            promptActionService: promptActionService,
+            profileService: profileService,
+            hotkeyService: hotkeyService
         )
         soundService = SoundService()
         audioDeviceService = AudioDeviceService(

@@ -150,6 +150,45 @@ final class WorkflowService: ObservableObject {
         fetchWorkflows()
     }
 
+    func userDataSyncWorkflows() -> [UserDataSyncWorkflow] {
+        workflows.map { workflow in
+            UserDataSyncWorkflow(
+                id: workflow.id,
+                name: workflow.name,
+                isEnabled: workflow.isEnabled,
+                sortOrder: workflow.sortOrder,
+                template: workflow.template,
+                trigger: workflow.trigger ?? .manual(),
+                behavior: workflow.behavior,
+                output: workflow.output,
+                createdAt: workflow.createdAt,
+                updatedAt: workflow.updatedAt
+            )
+        }
+    }
+
+    func applyUserDataSyncMutations(_ mutations: [UserDataSyncMutation]) throws {
+        guard !mutations.isEmpty else { return }
+
+        for mutation in mutations {
+            switch mutation {
+            case .upsertWorkflow(let synced):
+                upsertSyncedWorkflow(synced)
+            case .deleteWorkflow(let itemID):
+                deleteSyncedWorkflow(itemID: itemID)
+            case .upsertDictionary, .deleteDictionary,
+                 .upsertSnippet, .deleteSnippet,
+                 .upsertSetting, .deleteSetting,
+                 .upsertPromptAction, .deletePromptAction,
+                 .upsertProfile, .deleteProfile:
+                continue
+            }
+        }
+
+        save()
+        fetchWorkflows()
+    }
+
     func toggleWorkflow(_ workflow: Workflow) {
         workflow.isEnabled.toggle()
         workflow.updatedAt = Date()
@@ -300,6 +339,43 @@ final class WorkflowService: ObservableObject {
         } catch {
             workflowLogger.error("Save failed: \(error.localizedDescription)")
         }
+    }
+
+    private func upsertSyncedWorkflow(_ synced: UserDataSyncWorkflow) {
+        if let workflow = workflows.first(where: { $0.id == synced.id }) {
+            workflow.name = synced.name
+            workflow.isEnabled = synced.isEnabled
+            workflow.sortOrder = synced.sortOrder
+            workflow.template = synced.template
+            workflow.trigger = synced.trigger
+            workflow.behavior = synced.behavior
+            workflow.output = synced.output
+            workflow.createdAt = synced.createdAt
+            workflow.updatedAt = synced.updatedAt
+            return
+        }
+
+        modelContext.insert(Workflow(
+            id: synced.id,
+            name: synced.name,
+            isEnabled: synced.isEnabled,
+            sortOrder: synced.sortOrder,
+            template: synced.template,
+            trigger: synced.trigger,
+            behavior: synced.behavior,
+            output: synced.output,
+            createdAt: synced.createdAt,
+            updatedAt: synced.updatedAt
+        ))
+    }
+
+    private func deleteSyncedWorkflow(itemID: String) {
+        guard let workflow = workflows.first(where: {
+            UserDataSyncIdentity.workflowItemID(id: $0.id) == itemID
+        }) else {
+            return
+        }
+        modelContext.delete(workflow)
     }
 
     private func extractDomain(from urlString: String?) -> String? {

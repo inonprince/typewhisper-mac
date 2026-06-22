@@ -511,7 +511,11 @@ final class DictionaryService: ObservableObject {
                 upsertSyncedDictionaryEntry(synced, context: context)
             case .deleteDictionary(let itemID):
                 deleteSyncedDictionaryEntry(itemID: itemID, context: context)
-            case .upsertSnippet, .deleteSnippet:
+            case .upsertSnippet, .deleteSnippet,
+                 .upsertWorkflow, .deleteWorkflow,
+                 .upsertSetting, .deleteSetting,
+                 .upsertPromptAction, .deletePromptAction,
+                 .upsertProfile, .deleteProfile:
                 continue
             }
         }

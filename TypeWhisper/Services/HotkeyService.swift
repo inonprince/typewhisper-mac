@@ -306,6 +306,12 @@ final class HotkeyService: ObservableObject {
         setupMonitor()
     }
 
+    func reloadPersistedHotkeys() {
+        loadHotkeys()
+        tearDownMonitor()
+        setupMonitor()
+    }
+
     func hotkeys(for slotType: HotkeySlotType) -> [UnifiedHotkey] {
         slots[slotType]?.compactMap(\.hotkey) ?? []
     }

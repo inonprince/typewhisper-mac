@@ -8,19 +8,38 @@ import XCTest
 private final class InMemoryUserDataSyncStore: UserDataSyncStore, @unchecked Sendable {
     var dictionaryEntries: [UserDataSyncDictionaryEntry]
     var snippets: [UserDataSyncSnippet]
+    var workflows: [UserDataSyncWorkflow]
+    var settings: [UserDataSyncSetting]
+    var promptActions: [UserDataSyncPromptAction]
+    var profiles: [UserDataSyncProfile]
     var appliedMutations: [UserDataSyncMutation] = []
     private var observers: [UUID: @MainActor @Sendable () -> Void] = [:]
 
     init(
         dictionaryEntries: [UserDataSyncDictionaryEntry] = [],
-        snippets: [UserDataSyncSnippet] = []
+        snippets: [UserDataSyncSnippet] = [],
+        workflows: [UserDataSyncWorkflow] = [],
+        settings: [UserDataSyncSetting] = [],
+        promptActions: [UserDataSyncPromptAction] = [],
+        profiles: [UserDataSyncProfile] = []
     ) {
         self.dictionaryEntries = dictionaryEntries
         self.snippets = snippets
+        self.workflows = workflows
+        self.settings = settings
+        self.promptActions = promptActions
+        self.profiles = profiles
     }
 
     func snapshot() -> UserDataSyncSnapshot {
-        UserDataSyncSnapshot(dictionaryEntries: dictionaryEntries, snippets: snippets)
+        UserDataSyncSnapshot(
+            dictionaryEntries: dictionaryEntries,
+            snippets: snippets,
+            workflows: workflows,
+            settings: settings,
+            promptActions: promptActions,
+            profiles: profiles
+        )
     }
 
     func apply(_ mutations: [UserDataSyncMutation]) throws {
@@ -48,6 +67,46 @@ private final class InMemoryUserDataSyncStore: UserDataSyncStore, @unchecked Sen
                 snippets.removeAll {
                     UserDataSyncIdentity.snippetItemID(trigger: $0.trigger) == itemID
                 }
+            case .upsertWorkflow(let workflow):
+                let itemID = UserDataSyncIdentity.workflowItemID(id: workflow.id)
+                workflows.removeAll {
+                    UserDataSyncIdentity.workflowItemID(id: $0.id) == itemID
+                }
+                workflows.append(workflow)
+            case .deleteWorkflow(let itemID):
+                workflows.removeAll {
+                    UserDataSyncIdentity.workflowItemID(id: $0.id) == itemID
+                }
+            case .upsertSetting(let setting):
+                let itemID = UserDataSyncIdentity.settingItemID(key: setting.key)
+                settings.removeAll {
+                    UserDataSyncIdentity.settingItemID(key: $0.key) == itemID
+                }
+                settings.append(setting)
+            case .deleteSetting(let itemID):
+                settings.removeAll {
+                    UserDataSyncIdentity.settingItemID(key: $0.key) == itemID
+                }
+            case .upsertPromptAction(let promptAction):
+                let itemID = UserDataSyncIdentity.promptActionItemID(id: promptAction.id)
+                promptActions.removeAll {
+                    UserDataSyncIdentity.promptActionItemID(id: $0.id) == itemID
+                }
+                promptActions.append(promptAction)
+            case .deletePromptAction(let itemID):
+                promptActions.removeAll {
+                    UserDataSyncIdentity.promptActionItemID(id: $0.id) == itemID
+                }
+            case .upsertProfile(let profile):
+                let itemID = UserDataSyncIdentity.profileItemID(id: profile.id)
+                profiles.removeAll {
+                    UserDataSyncIdentity.profileItemID(id: $0.id) == itemID
+                }
+                profiles.append(profile)
+            case .deleteProfile(let itemID):
+                profiles.removeAll {
+                    UserDataSyncIdentity.profileItemID(id: $0.id) == itemID
+                }
             }
         }
     }
@@ -74,6 +133,22 @@ final class CloudFolderSyncTests: XCTestCase {
         XCTAssertEqual(
             UserDataSyncIdentity.snippetItemID(trigger: "Résumé"),
             UserDataSyncIdentity.snippetItemID(trigger: "resume")
+        )
+        XCTAssertEqual(
+            UserDataSyncIdentity.workflowItemID(id: UUID(uuidString: "33763674-1005-4F73-97CD-8E3C1D6D30FC")!),
+            "workflow:33763674-1005-4f73-97cd-8e3c1d6d30fc"
+        )
+        XCTAssertEqual(
+            UserDataSyncIdentity.settingItemID(key: UserDefaultsKeys.selectedLanguage),
+            "setting:selectedLanguage"
+        )
+        XCTAssertEqual(
+            UserDataSyncIdentity.promptActionItemID(id: UUID(uuidString: "8C0C8769-C512-4444-A437-5EC90C09D02B")!),
+            "prompt-action:8c0c8769-c512-4444-a437-5ec90c09d02b"
+        )
+        XCTAssertEqual(
+            UserDataSyncIdentity.profileItemID(id: UUID(uuidString: "DF5A6BC0-655D-42DE-9150-36F90BEB3582")!),
+            "profile:df5a6bc0-655d-42de-9150-36f90beb3582"
         )
         XCTAssertNotEqual(
             UserDataSyncIdentity.dictionaryItemID(entryType: UserDataSyncDictionaryEntryType.term, original: "same"),
@@ -254,6 +329,112 @@ final class CloudFolderSyncTests: XCTestCase {
                     .path
             )
         )
+    }
+
+    @MainActor
+    func testTwoSimulatedDevicesShareWorkflowConfiguration() async throws {
+        let folder = try TestSupport.makeTemporaryDirectory(prefix: "CloudFolderSyncWorkflows")
+        defer { TestSupport.remove(folder) }
+
+        let workflow = Self.workflow(name: "Clean dictation", updatedAt: Self.date(10))
+        let deviceAStore = InMemoryUserDataSyncStore(workflows: [workflow])
+        let deviceBStore = InMemoryUserDataSyncStore()
+        var deviceAState = CloudFolderSyncState(deviceId: "mac-a")
+        var deviceBState = CloudFolderSyncState(deviceId: "mac-b")
+
+        let firstResult = try await CloudFolderSyncEngine.sync(
+            folderURL: folder,
+            store: deviceAStore,
+            state: &deviceAState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+            now: Self.date(20)
+        )
+        let secondResult = try await CloudFolderSyncEngine.sync(
+            folderURL: folder,
+            store: deviceBStore,
+            state: &deviceBState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+            now: Self.date(30)
+        )
+
+        XCTAssertEqual(firstResult.operationsWritten, 1)
+        XCTAssertEqual(secondResult.mutationsApplied, 1)
+        XCTAssertEqual(deviceBStore.workflows.map(\.name), ["Clean dictation"])
+        XCTAssertEqual(deviceBStore.workflows.first?.template, .cleanedText)
+    }
+
+    @MainActor
+    func testTwoSimulatedDevicesShareSafeSettings() async throws {
+        let folder = try TestSupport.makeTemporaryDirectory(prefix: "CloudFolderSyncSettings")
+        defer { TestSupport.remove(folder) }
+
+        let deviceAStore = InMemoryUserDataSyncStore(settings: [
+            Self.setting(key: UserDefaultsKeys.selectedLanguage, value: .string("de"), updatedAt: Self.date(10)),
+            Self.setting(key: UserDefaultsKeys.preserveClipboard, value: .bool(true), updatedAt: Self.date(11))
+        ])
+        let deviceBStore = InMemoryUserDataSyncStore()
+        var deviceAState = CloudFolderSyncState(deviceId: "mac-a")
+        var deviceBState = CloudFolderSyncState(deviceId: "mac-b")
+
+        let firstResult = try await CloudFolderSyncEngine.sync(
+            folderURL: folder,
+            store: deviceAStore,
+            state: &deviceAState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+            now: Self.date(20)
+        )
+        let secondResult = try await CloudFolderSyncEngine.sync(
+            folderURL: folder,
+            store: deviceBStore,
+            state: &deviceBState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+            now: Self.date(30)
+        )
+
+        XCTAssertEqual(firstResult.operationsWritten, 2)
+        XCTAssertEqual(secondResult.mutationsApplied, 2)
+        XCTAssertEqual(
+            deviceBStore.settings.first { $0.key == UserDefaultsKeys.selectedLanguage }?.value,
+            .string("de")
+        )
+        XCTAssertEqual(
+            deviceBStore.settings.first { $0.key == UserDefaultsKeys.preserveClipboard }?.value,
+            .bool(true)
+        )
+    }
+
+    @MainActor
+    func testTwoSimulatedDevicesSharePromptActionsAndProfiles() async throws {
+        let folder = try TestSupport.makeTemporaryDirectory(prefix: "CloudFolderSyncPromptProfiles")
+        defer { TestSupport.remove(folder) }
+
+        let promptAction = Self.promptAction(name: "Summarize", updatedAt: Self.date(10))
+        let profile = Self.profile(name: "Safari", promptActionId: promptAction.id.uuidString, updatedAt: Self.date(11))
+        let deviceAStore = InMemoryUserDataSyncStore(promptActions: [promptAction], profiles: [profile])
+        let deviceBStore = InMemoryUserDataSyncStore()
+        var deviceAState = CloudFolderSyncState(deviceId: "mac-a")
+        var deviceBState = CloudFolderSyncState(deviceId: "mac-b")
+
+        let firstResult = try await CloudFolderSyncEngine.sync(
+            folderURL: folder,
+            store: deviceAStore,
+            state: &deviceAState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+            now: Self.date(20)
+        )
+        let secondResult = try await CloudFolderSyncEngine.sync(
+            folderURL: folder,
+            store: deviceBStore,
+            state: &deviceBState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+            now: Self.date(30)
+        )
+
+        XCTAssertEqual(firstResult.operationsWritten, 2)
+        XCTAssertEqual(secondResult.mutationsApplied, 2)
+        XCTAssertEqual(deviceBStore.promptActions.first?.name, "Summarize")
+        XCTAssertEqual(deviceBStore.profiles.first?.name, "Safari")
+        XCTAssertEqual(deviceBStore.profiles.first?.promptActionId, promptAction.id.uuidString)
     }
 
     @MainActor
@@ -464,6 +645,146 @@ final class CloudFolderSyncTests: XCTestCase {
     }
 
     @MainActor
+    func testHostStoreSyncsOnlyWhitelistedSettings() throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory(prefix: "CloudFolderSyncSettingsHost")
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let suiteName = "CloudFolderSyncSettingsHost-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("de", forKey: UserDefaultsKeys.selectedLanguage)
+        defaults.set("device-uid", forKey: UserDefaultsKeys.selectedInputDeviceUID)
+        defaults.set(true, forKey: "plugin.com.example.engine.enabled")
+
+        let store = TypeWhisperUserDataSyncStore(
+            dictionaryService: DictionaryService(appSupportDirectory: appSupportDirectory),
+            snippetService: SnippetService(appSupportDirectory: appSupportDirectory),
+            defaults: defaults
+        )
+
+        let snapshot = store.snapshot()
+        XCTAssertEqual(
+            snapshot.settings.first { $0.key == UserDefaultsKeys.selectedLanguage }?.value,
+            .string("de")
+        )
+        XCTAssertFalse(snapshot.settings.contains { $0.key == "plugin.com.example.engine.enabled" })
+        XCTAssertFalse(snapshot.settings.contains { $0.key == UserDefaultsKeys.selectedInputDeviceUID })
+
+        try store.apply([
+            .upsertSetting(Self.setting(
+                key: UserDefaultsKeys.preserveClipboard,
+                value: .bool(true),
+                updatedAt: Self.date(30)
+            )),
+            .upsertSetting(Self.setting(
+                key: "plugin.com.example.engine.enabled",
+                value: .bool(false),
+                updatedAt: Self.date(31)
+            )),
+            .deleteSetting(itemID: UserDataSyncIdentity.settingItemID(key: UserDefaultsKeys.selectedLanguage))
+        ])
+
+        XCTAssertTrue(defaults.bool(forKey: UserDefaultsKeys.preserveClipboard))
+        XCTAssertTrue(defaults.bool(forKey: "plugin.com.example.engine.enabled"))
+        XCTAssertNil(defaults.object(forKey: UserDefaultsKeys.selectedLanguage))
+    }
+
+    @MainActor
+    func testHostStoreSettingsMetadataSaveDoesNotRecurseOnDefaultsChange() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory(prefix: "CloudFolderSyncSettingsObserver")
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let suiteName = "CloudFolderSyncSettingsObserver-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = TypeWhisperUserDataSyncStore(
+            dictionaryService: DictionaryService(appSupportDirectory: appSupportDirectory),
+            snippetService: SnippetService(appSupportDirectory: appSupportDirectory),
+            defaults: defaults
+        )
+
+        var localChangeCount = 0
+        let localChange = expectation(description: "local settings change observed")
+        localChange.expectedFulfillmentCount = 1
+        store.observeLocalChanges {
+            localChangeCount += 1
+            localChange.fulfill()
+        }
+
+        defaults.set("de", forKey: UserDefaultsKeys.selectedLanguage)
+
+        await fulfillment(of: [localChange], timeout: 2)
+        XCTAssertEqual(localChangeCount, 1)
+        XCTAssertEqual(
+            store.snapshot().settings.first { $0.key == UserDefaultsKeys.selectedLanguage }?.value,
+            .string("de")
+        )
+    }
+
+    @MainActor
+    func testHostStoreHandlesDefaultsChangePostedOffMainActor() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory(prefix: "CloudFolderSyncSettingsOffMain")
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let suiteName = "CloudFolderSyncSettingsOffMain-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = TypeWhisperUserDataSyncStore(
+            dictionaryService: DictionaryService(appSupportDirectory: appSupportDirectory),
+            snippetService: SnippetService(appSupportDirectory: appSupportDirectory),
+            defaults: defaults
+        )
+
+        let localChange = expectation(description: "local settings change observed")
+        localChange.expectedFulfillmentCount = 1
+        store.observeLocalChanges {
+            localChange.fulfill()
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            defaults.set("de", forKey: UserDefaultsKeys.selectedLanguage)
+        }
+
+        await fulfillment(of: [localChange], timeout: 2)
+        XCTAssertEqual(
+            store.snapshot().settings.first { $0.key == UserDefaultsKeys.selectedLanguage }?.value,
+            .string("de")
+        )
+    }
+
+    @MainActor
+    func testHostStoreSyncsPromptActionsAndProfiles() throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory(prefix: "CloudFolderSyncPromptProfilesHost")
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let promptActionService = PromptActionService(appSupportDirectory: appSupportDirectory)
+        let profileService = ProfileService(appSupportDirectory: appSupportDirectory)
+        let store = TypeWhisperUserDataSyncStore(
+            dictionaryService: DictionaryService(appSupportDirectory: appSupportDirectory),
+            snippetService: SnippetService(appSupportDirectory: appSupportDirectory),
+            promptActionService: promptActionService,
+            profileService: profileService
+        )
+
+        let promptAction = Self.promptAction(name: "Rewrite", updatedAt: Self.date(30))
+        let profile = Self.profile(name: "Mail", promptActionId: promptAction.id.uuidString, updatedAt: Self.date(31))
+        try store.apply([
+            .upsertPromptAction(promptAction),
+            .upsertProfile(profile)
+        ])
+
+        XCTAssertEqual(promptActionService.promptActions.first?.name, "Rewrite")
+        XCTAssertEqual(profileService.profiles.first?.name, "Mail")
+
+        let snapshot = store.snapshot()
+        XCTAssertEqual(snapshot.promptActions.first?.id, promptAction.id)
+        XCTAssertEqual(snapshot.profiles.first?.promptActionId, promptAction.id.uuidString)
+    }
+
+    @MainActor
     func testHostApplyMergesDuplicateNaturalKeys() throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory(prefix: "CloudFolderSyncMerge")
         defer { TestSupport.remove(appSupportDirectory) }
@@ -525,6 +846,86 @@ final class CloudFolderSyncTests: XCTestCase {
             replacement: replacement,
             caseSensitive: false,
             isEnabled: true,
+            createdAt: date(1),
+            updatedAt: updatedAt
+        )
+    }
+
+    private static func workflow(
+        id: UUID = UUID(uuidString: "33763674-1005-4F73-97CD-8E3C1D6D30FC")!,
+        name: String,
+        updatedAt: Date
+    ) -> UserDataSyncWorkflow {
+        UserDataSyncWorkflow(
+            id: id,
+            name: name,
+            isEnabled: true,
+            sortOrder: 0,
+            template: .cleanedText,
+            trigger: .manual(),
+            behavior: WorkflowBehavior(fineTuning: "Keep punctuation."),
+            output: WorkflowOutput(format: "plainText"),
+            createdAt: date(1),
+            updatedAt: updatedAt
+        )
+    }
+
+    private static func setting(
+        key: String,
+        value: UserDataSyncSettingValue,
+        updatedAt: Date
+    ) -> UserDataSyncSetting {
+        UserDataSyncSetting(key: key, value: value, updatedAt: updatedAt)
+    }
+
+    private static func promptAction(
+        id: UUID = UUID(uuidString: "8C0C8769-C512-4444-A437-5EC90C09D02B")!,
+        name: String,
+        updatedAt: Date
+    ) -> UserDataSyncPromptAction {
+        UserDataSyncPromptAction(
+            id: id,
+            name: name,
+            prompt: "Summarize this text.",
+            icon: "sparkles",
+            isPreset: false,
+            isEnabled: true,
+            sortOrder: 0,
+            providerType: "openai",
+            cloudModel: "gpt-4.1-mini",
+            temperatureModeRaw: "custom",
+            temperatureValue: 0.2,
+            targetActionPluginId: nil,
+            createdAt: date(1),
+            updatedAt: updatedAt
+        )
+    }
+
+    private static func profile(
+        id: UUID = UUID(uuidString: "DF5A6BC0-655D-42DE-9150-36F90BEB3582")!,
+        name: String,
+        promptActionId: String?,
+        updatedAt: Date
+    ) -> UserDataSyncProfile {
+        UserDataSyncProfile(
+            id: id,
+            name: name,
+            isEnabled: true,
+            priority: 10,
+            bundleIdentifiers: ["com.apple.Safari"],
+            urlPatterns: ["example.com"],
+            inputLanguage: "en",
+            translationEnabled: false,
+            translationTargetLanguage: nil,
+            selectedTask: "transcribe",
+            engineOverride: "whisperkit",
+            cloudModelOverride: nil,
+            promptActionId: promptActionId,
+            memoryEnabled: false,
+            outputFormat: "plainText",
+            hotkeyData: nil,
+            inlineCommandsEnabled: true,
+            autoEnterEnabled: false,
             createdAt: date(1),
             updatedAt: updatedAt
         )

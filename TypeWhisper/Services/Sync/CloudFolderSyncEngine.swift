@@ -92,6 +92,10 @@ struct CloudFolderSyncOperation: Codable, Equatable, Sendable {
     let deletedAt: Date?
     let dictionary: UserDataSyncDictionaryEntry?
     let snippet: UserDataSyncSnippet?
+    let workflow: UserDataSyncWorkflow?
+    let setting: UserDataSyncSetting?
+    let promptAction: UserDataSyncPromptAction?
+    let profile: UserDataSyncProfile?
 
     static func upsertDictionary(
         _ entry: UserDataSyncDictionaryEntry,
@@ -109,7 +113,11 @@ struct CloudFolderSyncOperation: Codable, Equatable, Sendable {
             updatedAt: entry.updatedAt,
             deletedAt: nil,
             dictionary: entry,
-            snippet: nil
+            snippet: nil,
+            workflow: nil,
+            setting: nil,
+            promptAction: nil,
+            profile: nil
         )
     }
 
@@ -129,7 +137,107 @@ struct CloudFolderSyncOperation: Codable, Equatable, Sendable {
             updatedAt: snippet.updatedAt,
             deletedAt: nil,
             dictionary: nil,
-            snippet: snippet
+            snippet: snippet,
+            workflow: nil,
+            setting: nil,
+            promptAction: nil,
+            profile: nil
+        )
+    }
+
+    static func upsertWorkflow(
+        _ workflow: UserDataSyncWorkflow,
+        itemID: String,
+        deviceId: String,
+        operationId: String = UUID().uuidString
+    ) -> CloudFolderSyncOperation {
+        CloudFolderSyncOperation(
+            schemaVersion: 1,
+            operationId: operationId,
+            deviceId: deviceId,
+            collection: .workflows,
+            itemId: itemID,
+            kind: .upsert,
+            updatedAt: workflow.updatedAt,
+            deletedAt: nil,
+            dictionary: nil,
+            snippet: nil,
+            workflow: workflow,
+            setting: nil,
+            promptAction: nil,
+            profile: nil
+        )
+    }
+
+    static func upsertSetting(
+        _ setting: UserDataSyncSetting,
+        itemID: String,
+        deviceId: String,
+        operationId: String = UUID().uuidString
+    ) -> CloudFolderSyncOperation {
+        CloudFolderSyncOperation(
+            schemaVersion: 1,
+            operationId: operationId,
+            deviceId: deviceId,
+            collection: .settings,
+            itemId: itemID,
+            kind: .upsert,
+            updatedAt: setting.updatedAt,
+            deletedAt: nil,
+            dictionary: nil,
+            snippet: nil,
+            workflow: nil,
+            setting: setting,
+            promptAction: nil,
+            profile: nil
+        )
+    }
+
+    static func upsertPromptAction(
+        _ promptAction: UserDataSyncPromptAction,
+        itemID: String,
+        deviceId: String,
+        operationId: String = UUID().uuidString
+    ) -> CloudFolderSyncOperation {
+        CloudFolderSyncOperation(
+            schemaVersion: 1,
+            operationId: operationId,
+            deviceId: deviceId,
+            collection: .promptActions,
+            itemId: itemID,
+            kind: .upsert,
+            updatedAt: promptAction.updatedAt,
+            deletedAt: nil,
+            dictionary: nil,
+            snippet: nil,
+            workflow: nil,
+            setting: nil,
+            promptAction: promptAction,
+            profile: nil
+        )
+    }
+
+    static func upsertProfile(
+        _ profile: UserDataSyncProfile,
+        itemID: String,
+        deviceId: String,
+        operationId: String = UUID().uuidString
+    ) -> CloudFolderSyncOperation {
+        CloudFolderSyncOperation(
+            schemaVersion: 1,
+            operationId: operationId,
+            deviceId: deviceId,
+            collection: .profiles,
+            itemId: itemID,
+            kind: .upsert,
+            updatedAt: profile.updatedAt,
+            deletedAt: nil,
+            dictionary: nil,
+            snippet: nil,
+            workflow: nil,
+            setting: nil,
+            promptAction: nil,
+            profile: profile
         )
     }
 
@@ -150,7 +258,11 @@ struct CloudFolderSyncOperation: Codable, Equatable, Sendable {
             updatedAt: deletedAt,
             deletedAt: deletedAt,
             dictionary: nil,
-            snippet: nil
+            snippet: nil,
+            workflow: nil,
+            setting: nil,
+            promptAction: nil,
+            profile: nil
         )
     }
 }
@@ -251,7 +363,11 @@ enum CloudFolderSyncEngine {
                     updatedAt: entry.updatedAt,
                     version: versionString(for: entry.updatedAt),
                     dictionary: entry,
-                    snippet: nil
+                    snippet: nil,
+                    workflow: nil,
+                    setting: nil,
+                    promptAction: nil,
+                    profile: nil
                 ),
                 into: &records
             )
@@ -265,7 +381,83 @@ enum CloudFolderSyncEngine {
                     updatedAt: snippet.updatedAt,
                     version: versionString(for: snippet.updatedAt),
                     dictionary: nil,
-                    snippet: snippet
+                    snippet: snippet,
+                    workflow: nil,
+                    setting: nil,
+                    promptAction: nil,
+                    profile: nil
+                ),
+                into: &records
+            )
+        }
+        for workflow in snapshot.workflows {
+            let itemID = UserDataSyncIdentity.workflowItemID(id: workflow.id)
+            merge(
+                CloudFolderSyncRecord(
+                    collection: .workflows,
+                    itemID: itemID,
+                    updatedAt: workflow.updatedAt,
+                    version: versionString(for: workflow.updatedAt),
+                    dictionary: nil,
+                    snippet: nil,
+                    workflow: workflow,
+                    setting: nil,
+                    promptAction: nil,
+                    profile: nil
+                ),
+                into: &records
+            )
+        }
+        for setting in snapshot.settings {
+            let itemID = UserDataSyncIdentity.settingItemID(key: setting.key)
+            merge(
+                CloudFolderSyncRecord(
+                    collection: .settings,
+                    itemID: itemID,
+                    updatedAt: setting.updatedAt,
+                    version: settingVersionString(for: setting),
+                    dictionary: nil,
+                    snippet: nil,
+                    workflow: nil,
+                    setting: setting,
+                    promptAction: nil,
+                    profile: nil
+                ),
+                into: &records
+            )
+        }
+        for promptAction in snapshot.promptActions {
+            let itemID = UserDataSyncIdentity.promptActionItemID(id: promptAction.id)
+            merge(
+                CloudFolderSyncRecord(
+                    collection: .promptActions,
+                    itemID: itemID,
+                    updatedAt: promptAction.updatedAt,
+                    version: versionString(for: promptAction.updatedAt),
+                    dictionary: nil,
+                    snippet: nil,
+                    workflow: nil,
+                    setting: nil,
+                    promptAction: promptAction,
+                    profile: nil
+                ),
+                into: &records
+            )
+        }
+        for profile in snapshot.profiles {
+            let itemID = UserDataSyncIdentity.profileItemID(id: profile.id)
+            merge(
+                CloudFolderSyncRecord(
+                    collection: .profiles,
+                    itemID: itemID,
+                    updatedAt: profile.updatedAt,
+                    version: versionString(for: profile.updatedAt),
+                    dictionary: nil,
+                    snippet: nil,
+                    workflow: nil,
+                    setting: nil,
+                    promptAction: nil,
+                    profile: profile
                 ),
                 into: &records
             )
@@ -321,13 +513,84 @@ enum CloudFolderSyncEngine {
             ].joined(separator: "|")
         }
 
+        if let workflow = record.workflow {
+            return [
+                record.collection.rawValue,
+                workflow.id.uuidString,
+                workflow.name,
+                workflow.template.rawValue,
+                String(workflow.sortOrder),
+                String(workflow.isEnabled),
+                versionString(for: workflow.createdAt)
+            ].joined(separator: "|")
+        }
+
+        if let setting = record.setting {
+            return [
+                record.collection.rawValue,
+                setting.key,
+                settingValueVersionComponent(setting.value),
+                versionString(for: setting.updatedAt)
+            ].joined(separator: "|")
+        }
+
+        if let promptAction = record.promptAction {
+            return [
+                record.collection.rawValue,
+                promptAction.id.uuidString,
+                promptAction.name,
+                promptAction.prompt,
+                promptAction.icon,
+                "\(promptAction.isPreset)",
+                "\(promptAction.isEnabled)",
+                "\(promptAction.sortOrder)",
+                promptAction.providerType ?? "",
+                promptAction.cloudModel ?? "",
+                promptAction.temperatureModeRaw,
+                promptAction.temperatureValue.map { "\($0)" } ?? "",
+                promptAction.targetActionPluginId ?? "",
+                versionString(for: promptAction.createdAt)
+            ].joined(separator: "|")
+        }
+
+        if let profile = record.profile {
+            return [
+                record.collection.rawValue,
+                profile.id.uuidString,
+                profile.name,
+                "\(profile.isEnabled)",
+                "\(profile.priority)",
+                profile.bundleIdentifiers.joined(separator: ","),
+                profile.urlPatterns.joined(separator: ","),
+                profile.inputLanguage ?? "",
+                profile.translationEnabled.map { "\($0)" } ?? "",
+                profile.translationTargetLanguage ?? "",
+                profile.selectedTask ?? "",
+                profile.engineOverride ?? "",
+                profile.cloudModelOverride ?? "",
+                profile.promptActionId ?? "",
+                "\(profile.memoryEnabled)",
+                profile.outputFormat ?? "",
+                profile.hotkeyData?.base64EncodedString() ?? "",
+                "\(profile.inlineCommandsEnabled)",
+                "\(profile.autoEnterEnabled)",
+                versionString(for: profile.createdAt)
+            ].joined(separator: "|")
+        }
+
         return record.itemID
     }
 
     static func winningOperations(from operations: [CloudFolderSyncOperation]) -> [String: CloudFolderSyncOperation] {
         operations.reduce(into: [:]) { result, operation in
             guard operation.schemaVersion == 1 else { return }
-            guard operation.kind == .delete || operation.dictionary != nil || operation.snippet != nil else { return }
+            guard operation.kind == .delete
+                    || operation.dictionary != nil
+                    || operation.snippet != nil
+                    || operation.workflow != nil
+                    || operation.setting != nil
+                    || operation.promptAction != nil
+                    || operation.profile != nil else { return }
             if let existing = result[operation.itemId] {
                 if prefers(operation, over: existing) {
                     result[operation.itemId] = operation
@@ -351,12 +614,33 @@ enum CloudFolderSyncEngine {
                 operations.append(.upsertDictionary(dictionary, itemID: record.itemID, deviceId: state.deviceId))
             } else if let snippet = record.snippet {
                 operations.append(.upsertSnippet(snippet, itemID: record.itemID, deviceId: state.deviceId))
+            } else if let workflow = record.workflow {
+                operations.append(.upsertWorkflow(workflow, itemID: record.itemID, deviceId: state.deviceId))
+            } else if let setting = record.setting {
+                operations.append(.upsertSetting(setting, itemID: record.itemID, deviceId: state.deviceId))
+            } else if let promptAction = record.promptAction {
+                operations.append(.upsertPromptAction(promptAction, itemID: record.itemID, deviceId: state.deviceId))
+            } else if let profile = record.profile {
+                operations.append(.upsertProfile(profile, itemID: record.itemID, deviceId: state.deviceId))
             }
         }
 
         let deletedItemIDs = state.knownLocalItemIDs.subtracting(records.keys)
         for itemID in deletedItemIDs.sorted() {
-            let collection: UserDataSyncCollection = itemID.hasPrefix("snippet:") ? .snippets : .dictionary
+            let collection: UserDataSyncCollection
+            if itemID.hasPrefix("snippet:") {
+                collection = .snippets
+            } else if itemID.hasPrefix("workflow:") {
+                collection = .workflows
+            } else if itemID.hasPrefix("setting:") {
+                collection = .settings
+            } else if itemID.hasPrefix("prompt-action:") {
+                collection = .promptActions
+            } else if itemID.hasPrefix("profile:") {
+                collection = .profiles
+            } else {
+                collection = .dictionary
+            }
             operations.append(.delete(collection: collection, itemID: itemID, deviceId: state.deviceId, deletedAt: now))
         }
 
@@ -381,6 +665,14 @@ enum CloudFolderSyncEngine {
                 mutations.append(.deleteDictionary(itemID: operation.itemId))
             case (.delete, .snippets):
                 mutations.append(.deleteSnippet(itemID: operation.itemId))
+            case (.delete, .workflows):
+                mutations.append(.deleteWorkflow(itemID: operation.itemId))
+            case (.delete, .settings):
+                mutations.append(.deleteSetting(itemID: operation.itemId))
+            case (.delete, .promptActions):
+                mutations.append(.deletePromptAction(itemID: operation.itemId))
+            case (.delete, .profiles):
+                mutations.append(.deleteProfile(itemID: operation.itemId))
             case (.upsert, .dictionary):
                 if let dictionary = operation.dictionary {
                     mutations.append(.upsertDictionary(dictionary))
@@ -388,6 +680,22 @@ enum CloudFolderSyncEngine {
             case (.upsert, .snippets):
                 if let snippet = operation.snippet {
                     mutations.append(.upsertSnippet(snippet))
+                }
+            case (.upsert, .workflows):
+                if let workflow = operation.workflow {
+                    mutations.append(.upsertWorkflow(workflow))
+                }
+            case (.upsert, .settings):
+                if let setting = operation.setting {
+                    mutations.append(.upsertSetting(setting))
+                }
+            case (.upsert, .promptActions):
+                if let promptAction = operation.promptAction {
+                    mutations.append(.upsertPromptAction(promptAction))
+                }
+            case (.upsert, .profiles):
+                if let profile = operation.profile {
+                    mutations.append(.upsertProfile(profile))
                 }
             }
         }
@@ -505,6 +813,28 @@ enum CloudFolderSyncEngine {
         iso8601String(from: date)
     }
 
+    private static func settingVersionString(for setting: UserDataSyncSetting) -> String {
+        [versionString(for: setting.updatedAt), settingValueVersionComponent(setting.value)]
+            .joined(separator: "|")
+    }
+
+    private static func settingValueVersionComponent(_ value: UserDataSyncSettingValue) -> String {
+        switch value {
+        case .bool(let bool):
+            return "bool:\(bool)"
+        case .int(let int):
+            return "int:\(int)"
+        case .double(let double):
+            return "double:\(double)"
+        case .string(let string):
+            return "string:\(string)"
+        case .data(let data):
+            return "data:\(data.base64EncodedString())"
+        case .stringArray(let array):
+            return "stringArray:\(array.joined(separator: "\u{1F}"))"
+        }
+    }
+
     private static func iso8601String(from date: Date) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -558,4 +888,8 @@ struct CloudFolderSyncRecord: Equatable, Sendable {
     let version: String
     let dictionary: UserDataSyncDictionaryEntry?
     let snippet: UserDataSyncSnippet?
+    let workflow: UserDataSyncWorkflow?
+    let setting: UserDataSyncSetting?
+    let promptAction: UserDataSyncPromptAction?
+    let profile: UserDataSyncProfile?
 }

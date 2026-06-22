@@ -194,7 +194,11 @@ final class SnippetService: ObservableObject {
                 upsertSyncedSnippet(synced, context: context)
             case .deleteSnippet(let itemID):
                 deleteSyncedSnippet(itemID: itemID, context: context)
-            case .upsertDictionary, .deleteDictionary:
+            case .upsertDictionary, .deleteDictionary,
+                 .upsertWorkflow, .deleteWorkflow,
+                 .upsertSetting, .deleteSetting,
+                 .upsertPromptAction, .deletePromptAction,
+                 .upsertProfile, .deleteProfile:
                 continue
             }
         }

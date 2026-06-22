@@ -75,7 +75,7 @@ struct PremiumSettingsView: View {
                     Text(String(localized: "Unlock Premium features"))
                         .font(.headline)
 
-                    Text(String(localized: "Cloud Folder Sync is available with a Commercial license. Sync dictionaries and snippets through your own iCloud Drive, Dropbox, OneDrive, Syncthing, or custom folder."))
+                    Text(String(localized: "Cloud Folder Sync is available with a Commercial license. Sync dictionaries, snippets, workflows, prompt actions, profiles, and safe settings through your own iCloud Drive, Dropbox, OneDrive, Syncthing, or custom folder."))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

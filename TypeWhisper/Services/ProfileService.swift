@@ -205,6 +205,55 @@ final class ProfileService: ObservableObject {
         matchRule(bundleIdentifier: bundleIdentifier, url: url)?.profile
     }
 
+    func userDataSyncProfiles() -> [UserDataSyncProfile] {
+        profiles.map { profile in
+            UserDataSyncProfile(
+                id: profile.id,
+                name: profile.name,
+                isEnabled: profile.isEnabled,
+                priority: profile.priority,
+                bundleIdentifiers: profile.bundleIdentifiers,
+                urlPatterns: profile.urlPatterns,
+                inputLanguage: profile.inputLanguage,
+                translationEnabled: profile.translationEnabled,
+                translationTargetLanguage: profile.translationTargetLanguage,
+                selectedTask: profile.selectedTask,
+                engineOverride: profile.engineOverride,
+                cloudModelOverride: profile.cloudModelOverride,
+                promptActionId: profile.promptActionId,
+                memoryEnabled: profile.memoryEnabled,
+                outputFormat: profile.outputFormat,
+                hotkeyData: profile.hotkeyData,
+                inlineCommandsEnabled: profile.inlineCommandsEnabled,
+                autoEnterEnabled: profile.autoEnterEnabled,
+                createdAt: profile.createdAt,
+                updatedAt: profile.updatedAt
+            )
+        }
+    }
+
+    func applyUserDataSyncMutations(_ mutations: [UserDataSyncMutation]) throws {
+        guard !mutations.isEmpty else { return }
+
+        for mutation in mutations {
+            switch mutation {
+            case .upsertProfile(let synced):
+                upsertSyncedProfile(synced)
+            case .deleteProfile(let itemID):
+                deleteSyncedProfile(itemID: itemID)
+            case .upsertDictionary, .deleteDictionary,
+                 .upsertSnippet, .deleteSnippet,
+                 .upsertWorkflow, .deleteWorkflow,
+                 .upsertSetting, .deleteSetting,
+                 .upsertPromptAction, .deletePromptAction:
+                continue
+            }
+        }
+
+        save()
+        fetchProfiles()
+    }
+
     /// Extracts a clean domain from a URL string, stripping "www." prefix.
     private func extractDomain(from urlString: String?) -> String? {
         guard let urlString, !urlString.isEmpty,
@@ -258,5 +307,62 @@ final class ProfileService: ObservableObject {
         } catch {
             logger.error("Save failed: \(error.localizedDescription)")
         }
+    }
+
+    private func upsertSyncedProfile(_ synced: UserDataSyncProfile) {
+        if let profile = profiles.first(where: { $0.id == synced.id }) {
+            profile.name = synced.name
+            profile.isEnabled = synced.isEnabled
+            profile.priority = synced.priority
+            profile.bundleIdentifiers = synced.bundleIdentifiers
+            profile.urlPatterns = synced.urlPatterns
+            profile.inputLanguage = synced.inputLanguage
+            profile.translationEnabled = synced.translationEnabled
+            profile.translationTargetLanguage = synced.translationTargetLanguage
+            profile.selectedTask = synced.selectedTask
+            profile.engineOverride = synced.engineOverride
+            profile.cloudModelOverride = synced.cloudModelOverride
+            profile.promptActionId = synced.promptActionId
+            profile.memoryEnabled = synced.memoryEnabled
+            profile.outputFormat = synced.outputFormat
+            profile.hotkeyData = synced.hotkeyData
+            profile.inlineCommandsEnabled = synced.inlineCommandsEnabled
+            profile.autoEnterEnabled = synced.autoEnterEnabled
+            profile.createdAt = synced.createdAt
+            profile.updatedAt = synced.updatedAt
+            return
+        }
+
+        modelContext.insert(Profile(
+            id: synced.id,
+            name: synced.name,
+            isEnabled: synced.isEnabled,
+            priority: synced.priority,
+            bundleIdentifiers: synced.bundleIdentifiers,
+            urlPatterns: synced.urlPatterns,
+            inputLanguage: synced.inputLanguage,
+            translationEnabled: synced.translationEnabled,
+            translationTargetLanguage: synced.translationTargetLanguage,
+            selectedTask: synced.selectedTask,
+            engineOverride: synced.engineOverride,
+            cloudModelOverride: synced.cloudModelOverride,
+            promptActionId: synced.promptActionId,
+            memoryEnabled: synced.memoryEnabled,
+            outputFormat: synced.outputFormat,
+            hotkeyData: synced.hotkeyData,
+            inlineCommandsEnabled: synced.inlineCommandsEnabled,
+            autoEnterEnabled: synced.autoEnterEnabled,
+            createdAt: synced.createdAt,
+            updatedAt: synced.updatedAt
+        ))
+    }
+
+    private func deleteSyncedProfile(itemID: String) {
+        guard let profile = profiles.first(where: {
+            UserDataSyncIdentity.profileItemID(id: $0.id) == itemID
+        }) else {
+            return
+        }
+        modelContext.delete(profile)
     }
 }
