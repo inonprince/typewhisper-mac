@@ -729,6 +729,11 @@ final class SonioxPlugin: NSObject,
     static let defaultAsyncModelId = "stt-async-v5"
     static let defaultRealtimeModelId = "stt-rt-v5"
     static let defaultTTSModelId = "tts-rt-v1"
+    private static let retiredRealtimeModelIds: Set<String> = [
+        "stt-rt-v3",
+        "stt-rt-v4",
+        "stt-rt-preview",
+    ]
     static let ttsSampleRate = 24_000
     static let defaultVoiceId = "Maya"
     static let fallbackVoices: [PluginVoiceInfo] = [
@@ -1693,7 +1698,9 @@ final class SonioxPlugin: NSObject,
         let trimmedModelId = storedModelId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelId: String
         switch trimmedModelId {
-        case nil, "", "stt-rt-v3", "stt-rt-v4", Self.defaultRealtimeModelId:
+        case nil, "", Self.defaultRealtimeModelId:
+            modelId = SonioxModelSelection.automatic
+        case let value? where Self.retiredRealtimeModelIds.contains(value):
             modelId = SonioxModelSelection.automatic
         case let value?:
             modelId = value
@@ -1737,7 +1744,10 @@ final class SonioxPlugin: NSObject,
     }
 
     private static func realtimeModels(from models: [SonioxFetchedModel]) -> [SonioxFetchedModel] {
-        sortedModels(models.filter { $0.transcriptionMode == "real_time" })
+        sortedModels(models.filter { model in
+            model.transcriptionMode == "real_time"
+                && !Self.retiredRealtimeModelIds.contains(model.id)
+        })
     }
 
     private static func asyncModels(from models: [SonioxFetchedModel]) -> [SonioxFetchedModel] {

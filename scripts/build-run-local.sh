@@ -4,8 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 SCHEME="TypeWhisper"
+SONIOX_SCHEME="SonioxPlugin"
 PROJECT="TypeWhisper.xcodeproj"
 APP_NAME="TypeWhisper"
+SONIOX_BUNDLE_NAME="SonioxPlugin.bundle"
 BUILD_DIR="$PROJECT_DIR/build-run-local"
 DESTINATION="platform=macOS,arch=arm64"
 
@@ -39,6 +41,23 @@ if [ ! -d "$APP_PATH" ]; then
   exit 1
 fi
 
+echo "--- Building Soniox plugin for local run ---"
+xcodebuild -project "$PROJECT_DIR/$PROJECT" \
+  -scheme "$SONIOX_SCHEME" \
+  -configuration Release \
+  -derivedDataPath "$BUILD_DIR" \
+  -destination "$DESTINATION" | tee "$BUILD_DIR/soniox-plugin-build.log"
+
+bash "$PROJECT_DIR/scripts/check_first_party_warnings.sh" "$BUILD_DIR/soniox-plugin-build.log"
+
+SONIOX_BUNDLE_PATH="$BUILD_DIR/Build/Products/Release/$SONIOX_BUNDLE_NAME"
+
+if [ ! -d "$SONIOX_BUNDLE_PATH" ]; then
+  echo "ERROR: Soniox plugin not found at $SONIOX_BUNDLE_PATH"
+  exit 1
+fi
+
 echo ""
 echo "=== Done ==="
 echo "App: $APP_PATH"
+echo "Soniox plugin: $SONIOX_BUNDLE_PATH"

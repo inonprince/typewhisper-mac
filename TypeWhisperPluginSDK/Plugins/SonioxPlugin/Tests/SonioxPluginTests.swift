@@ -31,6 +31,16 @@ final class SonioxPluginTests: XCTestCase {
         XCTAssertEqual(host.userDefault(forKey: "selectedModel") as? String, "automatic")
     }
 
+    func testRetiredPreviewRealtimeModelMigratesToRTV5() throws {
+        let host = try PluginTestHostServices(defaults: ["selectedModel": "stt-rt-preview"])
+        let plugin = SonioxPlugin()
+
+        plugin.activate(host: host)
+
+        XCTAssertEqual(plugin.selectedModelId, "stt-rt-v5")
+        XCTAssertEqual(host.userDefault(forKey: "selectedModel") as? String, "automatic")
+    }
+
     func testFetchedRealtimeModelsDriveAutomaticLatestSelection() throws {
         let models = [
             SonioxFetchedModel(
@@ -44,6 +54,20 @@ final class SonioxPluginTests: XCTestCase {
                 id: "stt-rt-v6",
                 aliasedModelId: nil,
                 name: "STT RT v6",
+                transcriptionMode: "real_time",
+                languages: []
+            ),
+            SonioxFetchedModel(
+                id: "stt-rt-v4",
+                aliasedModelId: nil,
+                name: "STT RT v4",
+                transcriptionMode: "real_time",
+                languages: []
+            ),
+            SonioxFetchedModel(
+                id: "stt-rt-preview",
+                aliasedModelId: nil,
+                name: "STT RT Preview",
                 transcriptionMode: "real_time",
                 languages: []
             ),
@@ -63,6 +87,33 @@ final class SonioxPluginTests: XCTestCase {
 
         XCTAssertEqual(plugin.selectedModelId, "stt-rt-v6")
         XCTAssertEqual(plugin.transcriptionModels.map(\.id), ["stt-rt-v5", "stt-rt-v6"])
+    }
+
+    func testFetchedRetiredRealtimeModelsFallBackToRTV5() throws {
+        let models = [
+            SonioxFetchedModel(
+                id: "stt-rt-v4",
+                aliasedModelId: nil,
+                name: "STT RT v4",
+                transcriptionMode: "real_time",
+                languages: []
+            ),
+            SonioxFetchedModel(
+                id: "stt-rt-preview",
+                aliasedModelId: nil,
+                name: "STT RT Preview",
+                transcriptionMode: "real_time",
+                languages: []
+            ),
+        ]
+        let data = try JSONEncoder().encode(models)
+        let host = try PluginTestHostServices(defaults: ["fetchedModels": data])
+        let plugin = SonioxPlugin()
+
+        plugin.activate(host: host)
+
+        XCTAssertEqual(plugin.selectedModelId, "stt-rt-v5")
+        XCTAssertEqual(plugin.transcriptionModels.map(\.id), ["stt-rt-v5"])
     }
 
     func testDefaultRegionUsesUSAndPersistsSelection() throws {
