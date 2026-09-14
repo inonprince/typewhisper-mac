@@ -431,6 +431,24 @@ final class CLISupportTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: UserDefaultsKeys.usageIntent), UsageIntent.workSolo.rawValue)
     }
 
+    @MainActor
+    func testLicenseServiceLocalPremiumModeProvidesLifetimeIndividualLicense() async throws {
+        let (defaults, suiteName) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let service = LicenseService(defaults: defaults, localPremiumMode: true)
+        await service.validateIfNeeded()
+
+        XCTAssertTrue(service.isLocalPremiumMode)
+        XCTAssertTrue(service.isLocalPremiumLicense)
+        XCTAssertTrue(service.hasCommercialLicense)
+        XCTAssertEqual(service.licenseStatus, .active)
+        XCTAssertEqual(service.licenseTier, .individual)
+        XCTAssertTrue(service.licenseIsLifetime)
+        XCTAssertEqual(LicenseService.localPremiumDeviceLimit, 99)
+        XCTAssertNil(service.commercialLicenseProofForAccountLink)
+    }
+
     func testLicenseTierInferenceMapsKnownPolarBenefitIDs() {
         XCTAssertEqual(
             LicenseService.inferLicenseTier(

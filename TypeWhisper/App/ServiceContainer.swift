@@ -117,7 +117,11 @@ final class ServiceContainer: ObservableObject {
             dictionaryService: dictionaryService,
             snippetService: snippetService,
             historyService: historyService,
-            historySyncPreferences: historyPreferences
+            historySyncPreferences: historyPreferences,
+            workflowService: workflowService,
+            promptActionService: promptActionService,
+            profileService: profileService,
+            hotkeyService: hotkeyService
         )
         soundService = SoundService()
         audioDeviceService = AudioDeviceService(
@@ -146,13 +150,13 @@ final class ServiceContainer: ObservableObject {
         accessibilityAnnouncementService = AccessibilityAnnouncementService()
         speechFeedbackService = SpeechFeedbackService()
         errorLogService = ErrorLogService()
-        licenseService = LicenseService()
+        licenseService = LicenseService(localPremiumMode: true)
         premiumAccountService = AppConstants.isRunningTests
             ? PremiumAccountService(
                 isSignedInOverride: false,
                 automaticallyRefresh: false
             )
-            : PremiumAccountService()
+            : PremiumAccountService(localPremiumMode: true)
         supporterDiscordService = SupporterDiscordService(licenseService: licenseService)
         cloudFolderSyncController = CloudFolderSyncController(
             premiumAccountService: premiumAccountService,

@@ -290,12 +290,22 @@ final class PremiumAccountService: ObservableObject {
     private let deviceID: String
     private let entitlementVerifier: CrossDevicePremiumEntitlementVerifier?
     private let appleWebAuthenticator: any AppleWebAuthenticating
+    private let localPremiumMode: Bool
     private var startupTokenTask: Task<Void, Never>?
 
     private static let productionEntitlementPublicKeyBase64 =
         "8ZwFh+yrpkZZ1VsZgjpZcOz2h3jKpGG93MTdRaCPqXFn/Loqh8u36hB9FLho+ozwuHbaNeoN1MxM2/AJKyBNvQ=="
 
-    var hasPremiumEntitlement: Bool { entitlement?.isActive == true }
+    var isLocalPremiumMode: Bool { localPremiumMode }
+    var hasPremiumEntitlement: Bool { localPremiumMode || entitlement?.isActive == true }
+    var canUsePremiumSync: Bool {
+        localPremiumMode || (isSignedIn && entitlement?.isActive == true)
+    }
+    var effectiveDeviceLimit: Int? {
+        localPremiumMode
+            ? LicenseService.localPremiumDeviceLimit
+            : entitlement?.deviceLimit
+    }
 
     #if DEBUG
     func prepareScreenshotFixture(hasPremiumAccess: Bool) {
@@ -327,6 +337,7 @@ final class PremiumAccountService: ObservableObject {
         keychainService: String = AppConstants.premiumAccountKeychainService,
         entitlementPublicKeyBase64: String = PremiumAccountService.productionEntitlementPublicKeyBase64,
         isSignedInOverride: Bool? = nil,
+        localPremiumMode: Bool = false,
         automaticallyRefresh: Bool = true,
         startupTokenReader: @escaping @Sendable (String) -> String? = readPremiumAccountToken
     ) {
@@ -338,6 +349,7 @@ final class PremiumAccountService: ObservableObject {
         self.requestExecutor = requestExecutor ?? { try await session.data(for: $0) }
         self.appleWebAuthenticator = appleWebAuthenticator ?? AppleWebAuthenticationSession()
         self.keychainService = keychainService
+        self.localPremiumMode = localPremiumMode
         entitlementVerifier = CrossDevicePremiumEntitlementVerifier(
             publicKeyBase64: entitlementPublicKeyBase64
         )
@@ -706,8 +718,7 @@ final class CloudFolderSyncController: ObservableObject {
     @Published var statusMessage: String?
 
     var canUseSync: Bool {
-        AppConstants.isPremiumSyncSmokeTest
-            || (premiumAccountService.isSignedIn && premiumAccountService.hasPremiumEntitlement)
+        AppConstants.isPremiumSyncSmokeTest || premiumAccountService.canUsePremiumSync
     }
 
     var availableModes: [PremiumSyncMode] {
@@ -1394,7 +1405,7 @@ struct CloudFolderSyncSettingsView: View {
             }
             Button(String(localized: "premium.common.cancel"), role: .cancel) {}
         } message: {
-            Text(String(localized: "premium.window.sync.deleteConfirmationMessage"))
+            Text(String(localized: "Cloud operations are deleted, but local dictionaries, snippets, history, workflows, prompt actions, profiles, and settings stay on this Mac."))
         }
         .confirmationDialog(
             String(localized: "Sync History & Inbox?"),

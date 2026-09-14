@@ -276,39 +276,41 @@ struct LicenseSettingsView: View {
                 }
             }
 
-            SettingsCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(localizedAppText("Manage this Mac and your subscription", de: "Diesen Mac und dein Abo verwalten"))
-                        .font(.headline)
+            if !license.isLocalPremiumMode {
+                SettingsCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(localizedAppText("Manage this Mac and your subscription", de: "Diesen Mac und dein Abo verwalten"))
+                            .font(.headline)
 
-                    pricingWebsiteLink
+                        pricingWebsiteLink
 
-                    actionButton(title: localizedAppText("Manage Subscription", de: "Abo verwalten"), systemImage: "arrow.up.right.square") {
-                        openURL(URL(string: AppConstants.Polar.customerPortalURL))
-                    }
+                        actionButton(title: localizedAppText("Manage Subscription", de: "Abo verwalten"), systemImage: "arrow.up.right.square") {
+                            openURL(URL(string: AppConstants.Polar.customerPortalURL))
+                        }
 
-                    Text(localizedAppText(
-                        "Opens the Polar.sh customer portal where you can manage your subscription, update payment methods, or cancel.",
-                        de: "Öffnet das Polar.sh-Kundenportal, in dem du dein Abo verwalten, Zahlungsmethoden aktualisieren oder kündigen kannst."
-                    ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    actionButton(title: localizedAppText("Deactivate License on This Mac", de: "Lizenz auf diesem Mac deaktivieren"), systemImage: "trash", role: .destructive) {
-                        Task { await license.deactivateLicense() }
-                    }
-
-                    Text(localizedAppText(
-                        "Removes the license from this device. You can reactivate it on another Mac.",
-                        de: "Entfernt die Lizenz von diesem Gerät. Du kannst sie auf einem anderen Mac erneut aktivieren."
-                    ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    if let error = license.deactivationError {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red)
+                        Text(localizedAppText(
+                            "Opens the Polar.sh customer portal where you can manage your subscription, update payment methods, or cancel.",
+                            de: "Öffnet das Polar.sh-Kundenportal, in dem du dein Abo verwalten, Zahlungsmethoden aktualisieren oder kündigen kannst."
+                        ))
                             .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        actionButton(title: localizedAppText("Deactivate License on This Mac", de: "Lizenz auf diesem Mac deaktivieren"), systemImage: "trash", role: .destructive) {
+                            Task { await license.deactivateLicense() }
+                        }
+
+                        Text(localizedAppText(
+                            "Removes the license from this device. You can reactivate it on another Mac.",
+                            de: "Entfernt die Lizenz von diesem Gerät. Du kannst sie auf einem anderen Mac erneut aktivieren."
+                        ))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if let error = license.deactivationError {
+                            Label(error, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.red)
+                                .font(.caption)
+                        }
                     }
                 }
             }
@@ -683,6 +685,13 @@ struct LicenseSettingsView: View {
     }
 
     private var activeCommercialDescription: String {
+        if license.isLocalPremiumLicense {
+            return localizedAppText(
+                "This Mac is covered by local premium mode on up to \(LicenseService.localPremiumDeviceLimit) devices.",
+                de: "Dieser Mac ist durch den lokalen Premium-Modus auf bis zu \(LicenseService.localPremiumDeviceLimit) Geräten abgedeckt."
+            )
+        }
+
         if let tier = license.licenseTier {
             switch tier {
             case .individual:
@@ -832,6 +841,14 @@ struct LicenseSettingsView: View {
     }
 
     private func activeTierLabel(for tier: LicenseTier) -> String {
+        if license.isLocalPremiumLicense {
+            return localizedAppText(
+                "(Premium, Lifetime, \(LicenseService.localPremiumDeviceLimit) devices)",
+                de: "(Premium, Dauerlizenz, \(LicenseService.localPremiumDeviceLimit) Geräte)",
+                ja: "（プレミアム、永久ライセンス、\(LicenseService.localPremiumDeviceLimit)台）"
+            )
+        }
+
         let lifetimeSuffix = license.licenseIsLifetime
             ? localizedAppText(", Lifetime", de: ", Dauerlizenz", ja: "、永久ライセンス")
             : ""

@@ -13076,6 +13076,49 @@ final class TypeWhisperIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testWorkflowDictationHotkeyStopsAnActiveRecording() throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        var dictationContext: DictationContext?
+        defer {
+            dictationContext = nil
+            TestSupport.remove(appSupportDirectory)
+        }
+
+        dictationContext = Self.makeDictationContext(appSupportDirectory: appSupportDirectory)
+        let context = try XCTUnwrap(dictationContext)
+        context.dictationViewModel.state = .recording
+
+        context.hotkeyService.onWorkflowDictationStart?(
+            UUID(),
+            DispatchTime.now().uptimeNanoseconds
+        )
+
+        XCTAssertEqual(context.dictationViewModel.state, .processing)
+        XCTAssertNil(context.dictationViewModel.actionFeedbackMessage)
+    }
+
+    @MainActor
+    func testGlobalDictationHotkeyStopsAnActiveRecording() throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
+        var dictationContext: DictationContext?
+        defer {
+            dictationContext = nil
+            TestSupport.remove(appSupportDirectory)
+        }
+
+        dictationContext = Self.makeDictationContext(appSupportDirectory: appSupportDirectory)
+        let context = try XCTUnwrap(dictationContext)
+        context.dictationViewModel.state = .recording
+
+        context.hotkeyService.onDictationStart?(
+            DispatchTime.now().uptimeNanoseconds
+        )
+
+        XCTAssertEqual(context.dictationViewModel.state, .processing)
+        XCTAssertNil(context.dictationViewModel.actionFeedbackMessage)
+    }
+
+    @MainActor
     func testHandleCancelHotkey_secondEscapeDuringRecordingCancels() throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
         var dictationContext: DictationContext?

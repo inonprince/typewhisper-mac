@@ -3,6 +3,18 @@ import XCTest
 @testable import TypeWhisper
 
 final class PremiumSettingsViewTests: XCTestCase {
+    func testLocalPremiumCanOpenSyncWithoutSigningIn() {
+        let snapshot = PremiumFeatureAccessSnapshot(
+            hasCommercialLicense: true,
+            hasPremiumEntitlement: true,
+            isSignedIn: false,
+            isSupporter: false,
+            isLocalPremiumMode: true
+        )
+        XCTAssertEqual(snapshot.requirement(for: .cloudSync), .available)
+        XCTAssertEqual(snapshot.action(for: .cloudSync), .openSettings(.cloudSync))
+    }
+
     func testPremiumGateHasNoSupporterShortcut() {
         XCTAssertFalse(CalendarMeetingPremiumAccess.isGranted(
             hasCommercialLicense: false,

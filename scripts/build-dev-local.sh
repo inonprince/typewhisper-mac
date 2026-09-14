@@ -115,6 +115,7 @@ trash_stale_dev_apps() {
 quit_running_typewhisper
 
 xcodebuild build \
+  -skipPackagePluginValidation \
   -project "$repo_root/TypeWhisper.xcodeproj" \
   -scheme TypeWhisper \
   -destination 'platform=macOS,arch=arm64' \
@@ -123,6 +124,7 @@ xcodebuild build \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO
 
+"$repo_root/scripts/build-soniox-local.sh" --dev
 "$repo_root/scripts/sync-dev-data-local.sh"
 
 app_path="$derived_data_path/Build/Products/Debug/TypeWhisper.app"

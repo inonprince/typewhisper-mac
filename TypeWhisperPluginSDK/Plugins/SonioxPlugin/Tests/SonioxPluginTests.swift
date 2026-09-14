@@ -35,6 +35,18 @@ final class SonioxPluginTests: XCTestCase {
         XCTAssertEqual(host.userDefault(forKey: "selectedModel") as? String, "automatic")
     }
 
+    func testRetiredPreviewRealtimeModelsMigrateToRTV5() throws {
+        for modelID in ["stt-rt-preview", "stt-rt-preview-v1", "stt-rt-preview-v2"] {
+            let host = try PluginTestHostServices(defaults: ["selectedModel": modelID])
+            let plugin = SonioxPlugin()
+
+            plugin.activate(host: host)
+
+            XCTAssertEqual(plugin.selectedModelId, "stt-rt-v5")
+            XCTAssertEqual(host.userDefault(forKey: "selectedModel") as? String, "automatic")
+        }
+    }
+
     func testFetchedRealtimeModelsDriveAutomaticLatestSelection() throws {
         let models = [
             SonioxFetchedModel(
@@ -57,6 +69,20 @@ final class SonioxPluginTests: XCTestCase {
                     SonioxFetchedLanguage(code: "uk", name: "Ukrainian"),
                     SonioxFetchedLanguage(code: "ja", name: "Japanese"),
                 ]
+            ),
+            SonioxFetchedModel(
+                id: "stt-rt-v4",
+                aliasedModelId: "stt-rt-v5",
+                name: "STT RT v4",
+                transcriptionMode: "real_time",
+                languages: []
+            ),
+            SonioxFetchedModel(
+                id: "stt-rt-preview-v2",
+                aliasedModelId: "stt-rt-v3",
+                name: "STT RT Preview v2",
+                transcriptionMode: "real_time",
+                languages: []
             ),
             SonioxFetchedModel(
                 id: "stt-async-v6",
@@ -1435,6 +1461,37 @@ final class SonioxPluginTests: XCTestCase {
         let result = await collector.finalTranscriptionResult(fallbackLanguage: nil)
         XCTAssertEqual(result.text, "Hello world")
         XCTAssertEqual(result.detectedLanguage, "en")
+    }
+
+    func testRealtimeCollectorDoesNotInsertSpacesAcrossFinalChunkBoundaries() async throws {
+        let collector = SonioxTranscriptCollector()
+
+        _ = try await collector.applyWebSocketResponse(Data(
+            #"{"tokens":[{"text":"קצ","is_final":true,"language":"he"}]}"#.utf8
+        ), translating: false)
+        let text = try await collector.applyWebSocketResponse(Data(
+            #"{"tokens":[{"text":"ת ארוך","is_final":true,"language":"he"}]}"#.utf8
+        ), translating: false)
+
+        XCTAssertEqual(text, "קצת ארוך")
+        let result = await collector.finalTranscriptionResult(fallbackLanguage: nil)
+        XCTAssertEqual(result.text, "קצת ארוך")
+    }
+
+    func testRealtimeCollectorPreservesProviderWhitespaceAndPunctuationAcrossFinalChunks() async throws {
+        let collector = SonioxTranscriptCollector()
+
+        _ = try await collector.applyWebSocketResponse(Data(
+            #"{"tokens":[{"text":"בדיקה","is_final":true,"language":"he"}]}"#.utf8
+        ), translating: false)
+        _ = try await collector.applyWebSocketResponse(Data(
+            #"{"tokens":[{"text":",","is_final":true,"language":"he"},{"text":" אחת","is_final":true}]}"#.utf8
+        ), translating: false)
+        let text = try await collector.applyWebSocketResponse(Data(
+            #"{"tokens":[{"text":"?","is_final":true,"language":"he"}]}"#.utf8
+        ), translating: false)
+
+        XCTAssertEqual(text, "בדיקה, אחת?")
     }
 
     func testRealtimeCollectorFiltersEndSentinelTokens() async throws {

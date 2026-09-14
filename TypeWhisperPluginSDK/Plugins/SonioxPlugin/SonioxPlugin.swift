@@ -830,6 +830,9 @@ final class SonioxPlugin: NSObject,
     static let pluginName = "Soniox"
     static let defaultAsyncModelId = "stt-async-v5"
     static let defaultRealtimeModelId = "stt-rt-v5"
+    private static let legacyRealtimeModelIds: Set<String> = [
+        "stt-rt-v3", "stt-rt-v4", "stt-rt-preview", "stt-rt-preview-v1", "stt-rt-preview-v2"
+    ]
     static let defaultTTSModelId = "tts-rt-v1"
     static let ttsSampleRate = 24_000
     static let defaultVoiceId = "Maya"
@@ -2026,7 +2029,9 @@ final class SonioxPlugin: NSObject,
         let trimmedModelId = storedModelId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelId: String
         switch trimmedModelId {
-        case nil, "", "stt-rt-v3", "stt-rt-v4", Self.defaultRealtimeModelId:
+        case nil, "", Self.defaultRealtimeModelId:
+            modelId = SonioxModelSelection.automatic
+        case let value? where Self.legacyRealtimeModelIds.contains(value):
             modelId = SonioxModelSelection.automatic
         case let value?:
             modelId = value
@@ -2070,7 +2075,9 @@ final class SonioxPlugin: NSObject,
     }
 
     private static func realtimeModels(from models: [SonioxFetchedModel]) -> [SonioxFetchedModel] {
-        sortedModels(models.filter { $0.transcriptionMode == "real_time" })
+        sortedModels(models.filter {
+            $0.transcriptionMode == "real_time" && !legacyRealtimeModelIds.contains($0.id)
+        })
     }
 
     private static func pluginModelInfo(

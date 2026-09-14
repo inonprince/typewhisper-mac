@@ -1449,6 +1449,14 @@ final class DictationViewModel: ObservableObject {
         forcedWorkflowId: UUID? = nil,
         requestUptimeNanoseconds: UInt64
     ) {
+        if state == .recording {
+            if !isStopInFlight {
+                stopDictation()
+            }
+            hotkeyService.cancelDictation()
+            return
+        }
+
         guard state == .processing || state == .inserting else {
             startRecording(
                 forcedWorkflowId: forcedWorkflowId,

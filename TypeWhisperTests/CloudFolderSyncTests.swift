@@ -6,24 +6,32 @@ import XCTest
 // @unchecked Sendable is safe here because @MainActor serializes all access in tests,
 // so there are no concurrent cross-thread mutations. Revisit this if the store
 // gains nonisolated mutable state or loses MainActor isolation.
-private final class InMemoryUserDataSyncStore: UserDataSyncStore, @unchecked Sendable {
+private final class InMemoryUserDataSyncStore:
+    UserDataSyncStore,
+    MacConfigurationSyncStore,
+    @unchecked Sendable
+{
     var dictionaryEntries: [UserDataSyncDictionaryEntry]
     var snippets: [UserDataSyncSnippet]
     var historyRecords: [UserDataSyncHistoryRecord]
     var deletedHistoryRecords: [UserDataSyncHistoryDeletion]
     var appliedMutations: [UserDataSyncMutation] = []
+    var configurationSnapshot: MacConfigurationSyncSnapshot
+    var appliedConfigurationMutations: [MacConfigurationSyncMutation] = []
     private var observers: [UUID: @MainActor @Sendable () -> Void] = [:]
 
     init(
         dictionaryEntries: [UserDataSyncDictionaryEntry] = [],
         snippets: [UserDataSyncSnippet] = [],
         historyRecords: [UserDataSyncHistoryRecord] = [],
-        deletedHistoryRecords: [UserDataSyncHistoryDeletion] = []
+        deletedHistoryRecords: [UserDataSyncHistoryDeletion] = [],
+        configurationSnapshot: MacConfigurationSyncSnapshot = .init()
     ) {
         self.dictionaryEntries = dictionaryEntries
         self.snippets = snippets
         self.historyRecords = historyRecords
         self.deletedHistoryRecords = deletedHistoryRecords
+        self.configurationSnapshot = configurationSnapshot
     }
 
     func snapshot() -> UserDataSyncSnapshot {
@@ -185,6 +193,63 @@ private final class InMemoryUserDataSyncStore: UserDataSyncStore, @unchecked Sen
         )
     }
 
+    func macConfigurationSnapshot() -> MacConfigurationSyncSnapshot {
+        configurationSnapshot
+    }
+
+    func applyMacConfigurationMutations(
+        _ mutations: [MacConfigurationSyncMutation]
+    ) throws {
+        appliedConfigurationMutations.append(contentsOf: mutations)
+        var workflows = configurationSnapshot.workflows
+        var settings = configurationSnapshot.settings
+        var promptActions = configurationSnapshot.promptActions
+        var profiles = configurationSnapshot.profiles
+
+        for mutation in mutations {
+            switch mutation {
+            case .upsertWorkflow(let workflow):
+                workflows.removeAll { $0.id == workflow.id }
+                workflows.append(workflow)
+            case .deleteWorkflow(let itemID):
+                workflows.removeAll {
+                    MacConfigurationSyncEngine.workflowItemID($0.id) == itemID
+                }
+            case .upsertSetting(let setting):
+                settings.removeAll { $0.key == setting.key }
+                settings.append(setting)
+            case .deleteSetting(let itemID):
+                guard let key = MacConfigurationSyncEngine.settingKey(
+                    from: itemID
+                ) else {
+                    continue
+                }
+                settings.removeAll { $0.key == key }
+            case .upsertPromptAction(let promptAction):
+                promptActions.removeAll { $0.id == promptAction.id }
+                promptActions.append(promptAction)
+            case .deletePromptAction(let itemID):
+                promptActions.removeAll {
+                    MacConfigurationSyncEngine.promptActionItemID($0.id)
+                        == itemID
+                }
+            case .upsertProfile(let profile):
+                profiles.removeAll { $0.id == profile.id }
+                profiles.append(profile)
+            case .deleteProfile(let itemID):
+                profiles.removeAll {
+                    MacConfigurationSyncEngine.profileItemID($0.id) == itemID
+                }
+            }
+        }
+
+        configurationSnapshot = MacConfigurationSyncSnapshot(
+            workflows: workflows,
+            settings: settings,
+            promptActions: promptActions,
+            profiles: profiles
+        )
+    }
     @discardableResult
     func observeLocalChanges(_ handler: @escaping @MainActor @Sendable () -> Void) -> UUID {
         let id = UUID()
@@ -1036,6 +1101,34 @@ final class CloudFolderSyncTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalPremiumModeAllowsSyncWithoutAccountSession() throws {
+        let suiteName = "PremiumSyncLocalMode-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let account = PremiumAccountService(
+            defaults: defaults,
+            keychainService: suiteName,
+            isSignedInOverride: false,
+            localPremiumMode: true,
+            automaticallyRefresh: false
+        )
+        let controller = CloudFolderSyncController(
+            premiumAccountService: account,
+            syncStore: InMemoryUserDataSyncStore(),
+            defaults: defaults
+        )
+        defer { controller.deactivate() }
+
+        XCTAssertFalse(account.isSignedIn)
+        XCTAssertTrue(account.isLocalPremiumMode)
+        XCTAssertTrue(account.hasPremiumEntitlement)
+        XCTAssertTrue(account.canUsePremiumSync)
+        XCTAssertEqual(account.effectiveDeviceLimit, 99)
+        XCTAssertTrue(controller.canUseSync)
+    }
+
+    @MainActor
     func testNoICloudBuildHidesAutomaticModeWithoutOverwritingStoredChoice() async throws {
         let suiteName = "PremiumSyncNoICloud-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -1391,6 +1484,389 @@ final class CloudFolderSyncTests: XCTestCase {
             CloudFolderSyncProvider.detect(folderURL: URL(fileURLWithPath: "/Volumes/Sync")),
             .custom
         )
+    }
+
+    @MainActor
+    func testMacConfigurationUsesSeparateOperationStream() async throws {
+        let folder = try TestSupport.makeTemporaryDirectory(
+            prefix: "MacConfigurationSync"
+        )
+        defer { TestSupport.remove(folder) }
+        let workflow = Self.macConfigurationWorkflow(
+            name: "Clean dictation",
+            updatedAt: Self.date(9)
+        )
+        let setting = MacConfigurationSyncSetting(
+            key: UserDefaultsKeys.preserveClipboard,
+            value: .bool(true),
+            updatedAt: Self.date(10)
+        )
+        let promptAction = Self.macConfigurationPromptAction(
+            name: "Summarize",
+            updatedAt: Self.date(11)
+        )
+        let profile = Self.macConfigurationProfile(
+            name: "Safari",
+            promptActionId: promptAction.id.uuidString,
+            updatedAt: Self.date(12)
+        )
+        let source = InMemoryUserDataSyncStore(
+            historyRecords: [Self.historyRecord(
+                recordID: UUID(),
+                finalText: "Synced alongside Mac configuration",
+                contentUpdatedAt: Self.date(13),
+                inboxState: "open",
+                inboxUpdatedAt: Self.date(13)
+            )],
+            configurationSnapshot: MacConfigurationSyncSnapshot(
+                workflows: [workflow],
+                settings: [setting],
+                promptActions: [promptAction],
+                profiles: [profile]
+            )
+        )
+        var sourceState = CloudFolderSyncState(deviceId: "mac-a")
+
+        _ = try await CloudFolderSyncEngine.sync(
+            folderURL: folder,
+            store: source,
+            state: &sourceState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+            now: Self.date(20)
+        )
+
+        let packageURL = CloudFolderSyncEngine.packageURL(for: folder)
+        let sharedDeviceOperations = packageURL
+            .appendingPathComponent("ops/mac-a", isDirectory: true)
+        let sharedFiles = try FileManager.default.contentsOfDirectory(
+            at: sharedDeviceOperations,
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertEqual(sharedFiles.filter { $0.pathExtension == "json" }.count, 2)
+
+        let configurationDeviceOperations = packageURL
+            .appendingPathComponent(
+                "\(MacConfigurationSyncEngine.operationsDirectoryName)/mac-a",
+                isDirectory: true
+            )
+        let configurationFiles = try FileManager.default.contentsOfDirectory(
+            at: configurationDeviceOperations,
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertEqual(
+            configurationFiles.filter { $0.pathExtension == "json" }.count,
+            4
+        )
+
+        let destination = InMemoryUserDataSyncStore()
+        var destinationState = CloudFolderSyncState(deviceId: "mac-b")
+        let result = try await CloudFolderSyncEngine.sync(
+            folderURL: folder,
+            store: destination,
+            state: &destinationState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+            now: Self.date(30)
+        )
+
+        XCTAssertEqual(destination.configurationSnapshot.workflows, [workflow])
+        XCTAssertEqual(destination.configurationSnapshot.settings, [setting])
+        XCTAssertEqual(
+            destination.configurationSnapshot.promptActions,
+            [promptAction]
+        )
+        XCTAssertEqual(destination.configurationSnapshot.profiles, [profile])
+        XCTAssertEqual(
+            Set(
+                destination.appliedConfigurationMutations.map(
+                    Self.macConfigurationItemID
+                )
+            ),
+            Set([
+                MacConfigurationSyncEngine.workflowItemID(workflow.id),
+                MacConfigurationSyncEngine.settingItemID(setting.key),
+                MacConfigurationSyncEngine.promptActionItemID(promptAction.id),
+                MacConfigurationSyncEngine.profileItemID(profile.id)
+            ])
+        )
+        XCTAssertEqual(result.mutationsApplied, 6)
+        XCTAssertEqual(
+            destination.historyRecords.first?.content.finalText,
+            "Synced alongside Mac configuration"
+        )
+        XCTAssertNotNil(destinationState.macConfigurationState)
+    }
+
+    func testSyncStatePreservesMacConfigurationAcrossHistoryMigration() throws {
+        let previousState = CloudFolderSyncState(
+            deviceId: "mac-a",
+            macConfigurationState: MacConfigurationSyncState(
+                deviceId: "mac-a",
+                knownLocalItemIDs: ["settings:preserveClipboard"],
+                appliedOperationIDs: ["configuration-op"]
+            )
+        )
+        let encoded = try JSONEncoder().encode(previousState)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "historyGeneration")
+        let migrated = try JSONDecoder().decode(
+            CloudFolderSyncState.self,
+            from: JSONSerialization.data(withJSONObject: legacy)
+        )
+        XCTAssertEqual(migrated, previousState)
+        XCTAssertEqual(migrated.historyGeneration, "history-v1")
+
+        legacy.removeValue(forKey: "macConfigurationState")
+        let upstreamState = try JSONDecoder().decode(
+            CloudFolderSyncState.self,
+            from: JSONSerialization.data(withJSONObject: legacy)
+        )
+        XCTAssertEqual(upstreamState.deviceId, "mac-a")
+        XCTAssertNil(upstreamState.macConfigurationState)
+    }
+
+    @MainActor
+    func testHostStoreSyncsOnlyWhitelistedMacSettings() throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory(
+            prefix: "MacConfigurationSettingsHost"
+        )
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let suiteName = "MacConfigurationSettingsHost-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("he", forKey: UserDefaultsKeys.selectedLanguage)
+        defaults.set(
+            "device-uid",
+            forKey: UserDefaultsKeys.selectedInputDeviceUID
+        )
+        defaults.set(true, forKey: "plugin.com.example.engine.enabled")
+        defaults.set("singleEscape", forKey: UserDefaultsKeys.cancellationBehavior)
+
+        let store = TypeWhisperUserDataSyncStore(
+            dictionaryService: DictionaryService(
+                appSupportDirectory: appSupportDirectory
+            ),
+            snippetService: SnippetService(
+                appSupportDirectory: appSupportDirectory
+            ),
+            defaults: defaults
+        )
+
+        let snapshot = store.macConfigurationSnapshot()
+        XCTAssertEqual(
+            snapshot.settings.first {
+                $0.key == UserDefaultsKeys.selectedLanguage
+            }?.value,
+            .string("he")
+        )
+        XCTAssertFalse(snapshot.settings.contains {
+            $0.key == UserDefaultsKeys.selectedInputDeviceUID
+        })
+        XCTAssertEqual(
+            snapshot.settings.first { $0.key == UserDefaultsKeys.cancellationBehavior }?.value,
+            .string("singleEscape")
+        )
+        XCTAssertFalse(snapshot.settings.contains {
+            $0.key == "plugin.com.example.engine.enabled"
+        })
+
+        try store.applyMacConfigurationMutations([
+            .upsertSetting(
+                MacConfigurationSyncSetting(
+                    key: UserDefaultsKeys.preserveClipboard,
+                    value: .bool(true),
+                    updatedAt: Self.date(30)
+                )
+            ),
+            .upsertSetting(
+                MacConfigurationSyncSetting(
+                    key: "plugin.com.example.engine.enabled",
+                    value: .bool(false),
+                    updatedAt: Self.date(31)
+                )
+            ),
+            .deleteSetting(
+                itemID: MacConfigurationSyncEngine.settingItemID(
+                    UserDefaultsKeys.selectedLanguage
+                )
+            )
+        ])
+
+        XCTAssertTrue(defaults.bool(forKey: UserDefaultsKeys.preserveClipboard))
+        XCTAssertTrue(defaults.bool(forKey: "plugin.com.example.engine.enabled"))
+        XCTAssertNil(defaults.object(forKey: UserDefaultsKeys.selectedLanguage))
+    }
+
+    @MainActor
+    func testHostStoreSettingsMetadataSaveDoesNotRecurse() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory(
+            prefix: "MacConfigurationSettingsObserver"
+        )
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let suiteName = "MacConfigurationSettingsObserver-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = TypeWhisperUserDataSyncStore(
+            dictionaryService: DictionaryService(
+                appSupportDirectory: appSupportDirectory
+            ),
+            snippetService: SnippetService(
+                appSupportDirectory: appSupportDirectory
+            ),
+            defaults: defaults
+        )
+
+        var localChangeCount = 0
+        let localChange = expectation(description: "local setting observed")
+        store.observeLocalChanges {
+            localChangeCount += 1
+            localChange.fulfill()
+        }
+
+        defaults.set("he", forKey: UserDefaultsKeys.selectedLanguage)
+
+        await fulfillment(of: [localChange], timeout: 2)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(localChangeCount, 1)
+        XCTAssertEqual(
+            store.macConfigurationSnapshot().settings.first {
+                $0.key == UserDefaultsKeys.selectedLanguage
+            }?.value,
+            .string("he")
+        )
+    }
+
+    @MainActor
+    func testHostStoreHandlesSettingsChangePostedOffMainActor() async throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory(
+            prefix: "MacConfigurationSettingsOffMain"
+        )
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let suiteName = "MacConfigurationSettingsOffMain-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = TypeWhisperUserDataSyncStore(
+            dictionaryService: DictionaryService(
+                appSupportDirectory: appSupportDirectory
+            ),
+            snippetService: SnippetService(
+                appSupportDirectory: appSupportDirectory
+            ),
+            defaults: defaults
+        )
+        let localChange = expectation(
+            description: "off-main local setting observed"
+        )
+        store.observeLocalChanges {
+            localChange.fulfill()
+        }
+
+        // UserDefaults is thread-safe; this test deliberately posts off the main actor.
+        nonisolated(unsafe) let backgroundDefaults = defaults
+        DispatchQueue.global(qos: .userInitiated).async {
+            backgroundDefaults.set("he", forKey: UserDefaultsKeys.selectedLanguage)
+        }
+
+        await fulfillment(of: [localChange], timeout: 2)
+        XCTAssertEqual(
+            store.macConfigurationSnapshot().settings.first {
+                $0.key == UserDefaultsKeys.selectedLanguage
+            }?.value,
+            .string("he")
+        )
+    }
+
+    @MainActor
+    func testHostStoreAppliesAndSnapshotsMacConfigurationModels() throws {
+        let appSupportDirectory = try TestSupport.makeTemporaryDirectory(
+            prefix: "MacConfigurationModelsHost"
+        )
+        defer { TestSupport.remove(appSupportDirectory) }
+
+        let workflowService = WorkflowService(
+            appSupportDirectory: appSupportDirectory
+        )
+        let promptActionService = PromptActionService(
+            appSupportDirectory: appSupportDirectory
+        )
+        let profileService = ProfileService(
+            appSupportDirectory: appSupportDirectory
+        )
+        let store = TypeWhisperUserDataSyncStore(
+            dictionaryService: DictionaryService(
+                appSupportDirectory: appSupportDirectory
+            ),
+            snippetService: SnippetService(
+                appSupportDirectory: appSupportDirectory
+            ),
+            workflowService: workflowService,
+            promptActionService: promptActionService,
+            profileService: profileService
+        )
+
+        let workflow = Self.macConfigurationWorkflow(
+            name: "Clean dictation",
+            updatedAt: Self.date(20)
+        )
+        let promptAction = Self.macConfigurationPromptAction(
+            name: "Summarize",
+            updatedAt: Self.date(21)
+        )
+        let profile = Self.macConfigurationProfile(
+            name: "Safari",
+            promptActionId: promptAction.id.uuidString,
+            updatedAt: Self.date(22)
+        )
+
+        try store.applyMacConfigurationMutations([
+            .upsertWorkflow(workflow),
+            .upsertPromptAction(promptAction),
+            .upsertProfile(profile)
+        ])
+
+        let snapshot = store.macConfigurationSnapshot()
+        XCTAssertEqual(
+            snapshot.workflows.first { $0.id == workflow.id },
+            workflow
+        )
+        XCTAssertEqual(
+            snapshot.promptActions.first { $0.id == promptAction.id },
+            promptAction
+        )
+        XCTAssertEqual(
+            snapshot.profiles.first { $0.id == profile.id },
+            profile
+        )
+
+        try store.applyMacConfigurationMutations([
+            .deleteWorkflow(
+                itemID: MacConfigurationSyncEngine.workflowItemID(workflow.id)
+            ),
+            .deletePromptAction(
+                itemID: MacConfigurationSyncEngine.promptActionItemID(
+                    promptAction.id
+                )
+            ),
+            .deleteProfile(
+                itemID: MacConfigurationSyncEngine.profileItemID(profile.id)
+            )
+        ])
+
+        let deletedSnapshot = store.macConfigurationSnapshot()
+        XCTAssertFalse(deletedSnapshot.workflows.contains {
+            $0.id == workflow.id
+        })
+        XCTAssertFalse(deletedSnapshot.promptActions.contains {
+            $0.id == promptAction.id
+        })
+        XCTAssertFalse(deletedSnapshot.profiles.contains {
+            $0.id == profile.id
+        })
     }
 
     @MainActor
@@ -2831,6 +3307,108 @@ final class CloudFolderSyncTests: XCTestCase {
         )
     }
 
+    private static func macConfigurationWorkflow(
+        id: UUID = UUID(
+            uuidString: "33763674-1005-4F73-97CD-8E3C1D6D30FC"
+        )!,
+        name: String,
+        updatedAt: Date
+    ) -> MacConfigurationSyncWorkflow {
+        MacConfigurationSyncWorkflow(
+            id: id,
+            name: name,
+            isEnabled: true,
+            sortOrder: 0,
+            template: .cleanedText,
+            trigger: .manual(),
+            behavior: WorkflowBehavior(fineTuning: "Keep punctuation."),
+            output: WorkflowOutput(format: "plainText"),
+            createdAt: date(1),
+            updatedAt: updatedAt
+        )
+    }
+
+    private static func macConfigurationPromptAction(
+        id: UUID = UUID(
+            uuidString: "8C0C8769-C512-4444-A437-5EC90C09D02B"
+        )!,
+        name: String,
+        updatedAt: Date
+    ) -> MacConfigurationSyncPromptAction {
+        MacConfigurationSyncPromptAction(
+            id: id,
+            name: name,
+            prompt: "Summarize this text.",
+            icon: "sparkles",
+            isPreset: false,
+            isEnabled: true,
+            sortOrder: 0,
+            hotkeyKeyCode: 1,
+            hotkeyModifiers: 1 << 20,
+            providerType: "openai",
+            cloudModel: "gpt-4.1-mini",
+            temperatureModeRaw: "custom",
+            temperatureValue: 0.2,
+            targetActionPluginId: nil,
+            createdAt: date(1),
+            updatedAt: updatedAt
+        )
+    }
+
+    private static func macConfigurationProfile(
+        id: UUID = UUID(
+            uuidString: "DF5A6BC0-655D-42DE-9150-36F90BEB3582"
+        )!,
+        name: String,
+        promptActionId: String?,
+        updatedAt: Date
+    ) -> MacConfigurationSyncProfile {
+        MacConfigurationSyncProfile(
+            id: id,
+            name: name,
+            isEnabled: true,
+            priority: 10,
+            bundleIdentifiers: ["com.apple.Safari"],
+            urlPatterns: ["example.com"],
+            inputLanguage: "he",
+            translationEnabled: false,
+            translationTargetLanguage: nil,
+            selectedTask: "transcribe",
+            engineOverride: "soniox",
+            cloudModelOverride: nil,
+            promptActionId: promptActionId,
+            memoryEnabled: false,
+            outputFormat: "plainText",
+            hotkeyData: nil,
+            inlineCommandsEnabled: true,
+            autoEnterEnabled: false,
+            createdAt: date(1),
+            updatedAt: updatedAt
+        )
+    }
+
+    private static func macConfigurationItemID(
+        _ mutation: MacConfigurationSyncMutation
+    ) -> String {
+        switch mutation {
+        case .upsertWorkflow(let workflow):
+            MacConfigurationSyncEngine.workflowItemID(workflow.id)
+        case .deleteWorkflow(let itemID):
+            itemID
+        case .upsertSetting(let setting):
+            MacConfigurationSyncEngine.settingItemID(setting.key)
+        case .deleteSetting(let itemID):
+            itemID
+        case .upsertPromptAction(let promptAction):
+            MacConfigurationSyncEngine.promptActionItemID(promptAction.id)
+        case .deletePromptAction(let itemID):
+            itemID
+        case .upsertProfile(let profile):
+            MacConfigurationSyncEngine.profileItemID(profile.id)
+        case .deleteProfile(let itemID):
+            itemID
+        }
+    }
     private static func date(_ seconds: TimeInterval) -> Date {
         Date(timeIntervalSince1970: 1_700_000_000 + seconds)
     }

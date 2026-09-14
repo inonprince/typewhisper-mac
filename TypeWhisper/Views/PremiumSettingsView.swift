@@ -32,7 +32,8 @@ struct PremiumSettingsView: View {
             hasCommercialLicense: license.hasCommercialLicense,
             hasPremiumEntitlement: premiumAccount.hasPremiumEntitlement,
             isSignedIn: premiumAccount.isSignedIn,
-            isSupporter: license.isSupporter
+            isSupporter: license.isSupporter,
+            isLocalPremiumMode: premiumAccount.isLocalPremiumMode
         )
     }
 
@@ -99,7 +100,8 @@ struct PremiumAccessSettingsView: View {
             hasCommercialLicense: license.hasCommercialLicense,
             hasPremiumEntitlement: premiumAccount.hasPremiumEntitlement,
             isSignedIn: premiumAccount.isSignedIn,
-            isSupporter: license.isSupporter
+            isSupporter: license.isSupporter,
+            isLocalPremiumMode: premiumAccount.isLocalPremiumMode
         )
     }
 
@@ -160,7 +162,11 @@ struct PremiumAccessSettingsView: View {
                         }
                     }
 
-                    if premiumAccount.isSignedIn {
+                    if premiumAccount.isLocalPremiumMode {
+                        Text("Local premium mode")
+                            .font(.callout)
+                            .accessibilityIdentifier("premium.window.access.localPremium")
+                    } else if premiumAccount.isSignedIn {
                         Text(String(localized: "premium.window.access.signedInDescription"))
                             .font(.callout)
                             .foregroundStyle(.secondary)

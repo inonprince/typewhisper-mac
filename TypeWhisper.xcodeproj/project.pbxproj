@@ -238,6 +238,7 @@
 		D83600000000000000000001 /* HistoryUserDataSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E83600000000000000000001 /* HistoryUserDataSync.swift */; };
 		D83600000000000000000002 /* HistorySyncAssetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E83600000000000000000002 /* HistorySyncAssetStore.swift */; };
 		D83600000000000000000003 /* HistorySyncPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = E83600000000000000000003 /* HistorySyncPreferences.swift */; };
+		C1F000000000000000000018 /* MacConfigurationSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1F000000000000000000009 /* MacConfigurationSync.swift */; };
 		AA00000000000000000082 /* DictionaryViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000082 /* DictionaryViewModel.swift */; };
 		AA00000000000000000083 /* DictionarySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000083 /* DictionarySettingsView.swift */; };
 		AA00000000000000000084 /* SnippetsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000084 /* SnippetsViewModel.swift */; };
@@ -828,6 +829,7 @@
 		E83600000000000000000001 /* HistoryUserDataSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryUserDataSync.swift; sourceTree = "<group>"; };
 		E83600000000000000000002 /* HistorySyncAssetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistorySyncAssetStore.swift; sourceTree = "<group>"; };
 		E83600000000000000000003 /* HistorySyncPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistorySyncPreferences.swift; sourceTree = "<group>"; };
+		C1F000000000000000000009 /* MacConfigurationSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacConfigurationSync.swift; sourceTree = "<group>"; };
 		BB00000000000000000082 /* DictionaryViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionaryViewModel.swift; sourceTree = "<group>"; };
 		BB00000000000000000083 /* DictionarySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionarySettingsView.swift; sourceTree = "<group>"; };
 		BB00000000000000000084 /* SnippetsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetsViewModel.swift; sourceTree = "<group>"; };
@@ -1929,6 +1931,7 @@
 				C1F000000000000000000002 /* UserDataSyncIdentity.swift */,
 				C1F000000000000000000003 /* TypeWhisperUserDataSyncStore.swift */,
 				C1F000000000000000000004 /* CloudFolderSyncEngine.swift */,
+				C1F000000000000000000009 /* MacConfigurationSync.swift */,
 				C1F000000000000000000005 /* CloudFolderSyncSettingsView.swift */,
 				1C1000000000000000000011 /* PremiumICloudBridgeClient.swift */,
 			);
@@ -4858,6 +4861,7 @@
 				D83600000000000000000003 /* HistorySyncPreferences.swift in Sources */,
 				CA3E00000000000000000001 /* PremiumFeatureOverview.swift in Sources */,
 				CA3E00000000000000000002 /* PremiumSettingsWindowManager.swift in Sources */,
+				C1F000000000000000000018 /* MacConfigurationSync.swift in Sources */,
 				AA00000000000000000082 /* DictionaryViewModel.swift in Sources */,
 				AA00000000000000000083 /* DictionarySettingsView.swift in Sources */,
 				AA00000000000000000084 /* SnippetsViewModel.swift in Sources */,

@@ -258,4 +258,112 @@ class PromptActionService: ObservableObject {
     func action(byId id: String) -> PromptAction? {
         promptActions.first { $0.id.uuidString == id }
     }
+
+    func macConfigurationSyncPromptActions() -> [MacConfigurationSyncPromptAction] {
+        promptActions.map { action in
+            MacConfigurationSyncPromptAction(
+                id: action.id,
+                name: action.name,
+                prompt: action.prompt,
+                icon: action.icon,
+                isPreset: action.isPreset,
+                isEnabled: action.isEnabled,
+                sortOrder: action.sortOrder,
+                hotkeyKeyCode: action.hotkeyKeyCode,
+                hotkeyModifiers: action.hotkeyModifiers,
+                providerType: action.providerType,
+                cloudModel: action.cloudModel,
+                temperatureModeRaw: action.temperatureModeRaw,
+                temperatureValue: action.temperatureValue,
+                targetActionPluginId: action.targetActionPluginId,
+                createdAt: action.createdAt,
+                updatedAt: action.updatedAt
+            )
+        }
+    }
+
+    func applyMacConfigurationSyncMutations(
+        _ mutations: [MacConfigurationSyncMutation]
+    ) throws {
+        guard let context = modelContext, !mutations.isEmpty else { return }
+        for mutation in mutations {
+            switch mutation {
+            case .upsertPromptAction(let synced):
+                upsertSyncedPromptAction(synced, context: context)
+            case .deletePromptAction(let itemID):
+                deleteSyncedPromptAction(itemID: itemID, context: context)
+            default:
+                continue
+            }
+        }
+        do {
+            try context.save()
+            loadActions()
+        } catch {
+            logger.error("Failed to apply prompt action sync mutations: \(error.localizedDescription)")
+            throw error
+        }
+    }
+
+    private func upsertSyncedPromptAction(
+        _ synced: MacConfigurationSyncPromptAction,
+        context: ModelContext
+    ) {
+        let existing = promptActions.first { $0.id == synced.id }
+            ?? promptActions.first {
+                $0.isPreset && synced.isPreset && $0.name == synced.name
+            }
+        if let action = existing {
+            action.id = synced.id
+            action.name = synced.name
+            action.prompt = synced.prompt
+            action.icon = synced.icon
+            action.isPreset = synced.isPreset
+            action.isEnabled = synced.isEnabled
+            action.sortOrder = synced.sortOrder
+            action.hotkeyKeyCode = synced.hotkeyKeyCode
+            action.hotkeyModifiers = synced.hotkeyModifiers
+            action.providerType = synced.providerType
+            action.cloudModel = synced.cloudModel
+            action.temperatureModeRaw = synced.temperatureModeRaw
+            action.temperatureValue = synced.temperatureValue
+            action.targetActionPluginId = synced.targetActionPluginId
+            action.createdAt = synced.createdAt
+            action.updatedAt = synced.updatedAt
+            return
+        }
+
+        context.insert(
+            PromptAction(
+                id: synced.id,
+                name: synced.name,
+                prompt: synced.prompt,
+                icon: synced.icon,
+                isPreset: synced.isPreset,
+                isEnabled: synced.isEnabled,
+                sortOrder: synced.sortOrder,
+                hotkeyKeyCode: synced.hotkeyKeyCode,
+                hotkeyModifiers: synced.hotkeyModifiers,
+                providerType: synced.providerType,
+                cloudModel: synced.cloudModel,
+                temperatureModeRaw: synced.temperatureModeRaw,
+                temperatureValue: synced.temperatureValue,
+                targetActionPluginId: synced.targetActionPluginId,
+                createdAt: synced.createdAt,
+                updatedAt: synced.updatedAt
+            )
+        )
+    }
+
+    private func deleteSyncedPromptAction(
+        itemID: String,
+        context: ModelContext
+    ) {
+        guard let action = promptActions.first(where: {
+            MacConfigurationSyncEngine.promptActionItemID($0.id) == itemID
+        }) else {
+            return
+        }
+        context.delete(action)
+    }
 }

@@ -90,6 +90,7 @@ struct PremiumFeatureAccessSnapshot: Equatable, Sendable {
     let hasPremiumEntitlement: Bool
     let isSignedIn: Bool
     let isSupporter: Bool
+    var isLocalPremiumMode: Bool = false
 
     var hasAnyPremiumAccess: Bool {
         CalendarMeetingPremiumAccess.isGranted(
@@ -118,6 +119,7 @@ struct PremiumFeatureAccessSnapshot: Equatable, Sendable {
         case .correctionLearning:
             return hasCommercialLicense ? .available : .commercialLicense
         case .cloudSync:
+            if isLocalPremiumMode { return .available }
             guard hasPremiumEntitlement else {
                 return hasCommercialLicense && isSignedIn
                     ? .linkCommercialLicense
@@ -318,7 +320,8 @@ struct PremiumActiveFeatureOverview: View {
             hasCommercialLicense: license.hasCommercialLicense,
             hasPremiumEntitlement: premiumAccount.hasPremiumEntitlement,
             isSignedIn: premiumAccount.isSignedIn,
-            isSupporter: license.isSupporter
+            isSupporter: license.isSupporter,
+            isLocalPremiumMode: premiumAccount.isLocalPremiumMode
         )
     }
 

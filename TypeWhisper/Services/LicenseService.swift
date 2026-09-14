@@ -151,6 +151,7 @@ private let knownPolarBenefitNames = Dictionary(
 @MainActor
 final class LicenseService: ObservableObject {
     nonisolated(unsafe) static var shared: LicenseService!
+    static let localPremiumDeviceLimit = 99
 
     private let logger = Logger(subsystem: AppConstants.loggerSubsystem, category: "LicenseService")
     private let validationInterval: TimeInterval = 7 * 24 * 60 * 60 // 7 days
@@ -158,6 +159,7 @@ final class LicenseService: ObservableObject {
     private let defaults: UserDefaults
     private let dataTransport: LicenseDataTransport
     private let keychainServiceName: String
+    private let localPremiumMode: Bool
 
     // MARK: - Published state (Business)
 
@@ -199,7 +201,11 @@ final class LicenseService: ObservableObject {
     }
 
     var isSupporter: Bool { supporterStatus == .active && supporterTier != nil }
-    var hasCommercialLicense: Bool { licenseStatus == .active }
+    var isLocalPremiumMode: Bool { localPremiumMode }
+    var isLocalPremiumLicense: Bool {
+        localPremiumMode && licenseStatus == .active
+    }
+    var hasCommercialLicense: Bool { localPremiumMode || licenseStatus == .active }
     var commercialLicenseProofForAccountLink: CommercialLicenseLinkProof? {
         guard hasCommercialLicense,
               let stored = loadLicenseFromKeychain() else { return nil }
@@ -226,7 +232,7 @@ final class LicenseService: ObservableObject {
     }
 
     var shouldShowReminder: Bool {
-        requiresCommercialLicense && licenseStatus != .active
+        requiresCommercialLicense && !hasCommercialLicense
     }
 
     var requiresCommercialLicense: Bool {
@@ -234,7 +240,7 @@ final class LicenseService: ObservableObject {
     }
 
     var shouldShowWorkUsagePrompt: Bool {
-        usageIntent == .personalOSS && licenseStatus != .active
+        usageIntent == .personalOSS && !hasCommercialLicense
     }
 
     // MARK: - Init
@@ -242,12 +248,14 @@ final class LicenseService: ObservableObject {
     init(
         defaults: UserDefaults = .standard,
         keychainServiceName: String = AppConstants.keychainServicePrefix + "license",
+        localPremiumMode: Bool = false,
         dataTransport: @escaping LicenseDataTransport = { request in
             try await URLSession.shared.data(for: request)
         }
     ) {
         self.defaults = defaults
         self.keychainServiceName = keychainServiceName
+        self.localPremiumMode = localPremiumMode
         self.dataTransport = dataTransport
 
         let migratedUsageIntent = Self.migrateUsageIntent(defaults: defaults)
@@ -255,18 +263,23 @@ final class LicenseService: ObservableObject {
         // Business license state
         self.usageIntent = migratedUsageIntent
 
-        if let raw = defaults.string(forKey: UserDefaultsKeys.licenseStatus),
+        if localPremiumMode {
+            self.licenseStatus = .active
+        } else if let raw = defaults.string(forKey: UserDefaultsKeys.licenseStatus),
            let status = LicenseStatus(rawValue: raw) {
             self.licenseStatus = status
         } else {
             self.licenseStatus = .unlicensed
         }
-        if let raw = defaults.string(forKey: UserDefaultsKeys.licenseTier) {
+        if localPremiumMode {
+            self.licenseTier = .individual
+        } else if let raw = defaults.string(forKey: UserDefaultsKeys.licenseTier) {
             self.licenseTier = LicenseTier(rawValue: raw)
         } else {
             self.licenseTier = nil
         }
-        self.licenseIsLifetime = defaults.bool(forKey: UserDefaultsKeys.licenseIsLifetime)
+        self.licenseIsLifetime = localPremiumMode
+            || defaults.bool(forKey: UserDefaultsKeys.licenseIsLifetime)
 
         // Supporter state
         if let raw = defaults.string(forKey: UserDefaultsKeys.supporterStatus),
@@ -376,6 +389,8 @@ final class LicenseService: ObservableObject {
     }
 
     func validateIfNeeded() async {
+        guard !localPremiumMode else { return }
+
         guard hasStoredLicense else {
             if licenseStatus != .unlicensed || licenseTier != nil {
                 licenseStatus = .unlicensed

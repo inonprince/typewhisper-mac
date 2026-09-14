@@ -41,6 +41,7 @@ struct CloudFolderSyncState: Codable, Equatable, Sendable {
     var appliedOperationIDs: Set<String>
     var lastSyncAt: Date?
     var historyGeneration: String
+    var macConfigurationState: MacConfigurationSyncState?
 
     init(
         deviceId: String = UUID().uuidString,
@@ -48,7 +49,8 @@ struct CloudFolderSyncState: Codable, Equatable, Sendable {
         exportedItemVersions: [String: String] = [:],
         appliedOperationIDs: Set<String> = [],
         lastSyncAt: Date? = nil,
-        historyGeneration: String = "history-v1"
+        historyGeneration: String = "history-v1",
+        macConfigurationState: MacConfigurationSyncState? = nil
     ) {
         self.deviceId = deviceId
         self.knownLocalItemIDs = knownLocalItemIDs
@@ -56,6 +58,7 @@ struct CloudFolderSyncState: Codable, Equatable, Sendable {
         self.appliedOperationIDs = appliedOperationIDs
         self.lastSyncAt = lastSyncAt
         self.historyGeneration = historyGeneration
+        self.macConfigurationState = macConfigurationState
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -65,6 +68,7 @@ struct CloudFolderSyncState: Codable, Equatable, Sendable {
         case appliedOperationIDs
         case lastSyncAt
         case historyGeneration
+        case macConfigurationState
     }
 
     init(from decoder: Decoder) throws {
@@ -88,6 +92,7 @@ struct CloudFolderSyncState: Codable, Equatable, Sendable {
             String.self,
             forKey: .historyGeneration
         ) ?? "history-v1"
+        macConfigurationState = try container.decodeIfPresent(MacConfigurationSyncState.self, forKey: .macConfigurationState)
     }
 }
 
@@ -347,6 +352,8 @@ enum CloudFolderSyncEngine {
         }
 
         let initialSnapshot = await store.snapshot()
+        let configurationStore = store as? any MacConfigurationSyncStore
+        let configurationSnapshot = await configurationStore?.macConfigurationSnapshot()
         let stateSnapshot = state
         let deviceName = Host.current().localizedName
             ?? ProcessInfo.processInfo.hostName
@@ -403,13 +410,23 @@ enum CloudFolderSyncEngine {
                 historyGeneration: stateSnapshot.historyGeneration,
                 appliedOperationIDs: stateSnapshot.appliedOperationIDs
             )
+            let configurationResult = try configurationSnapshot.map { snapshot in
+                try MacConfigurationSyncEngine.sync(
+                    packageURL: packageURL,
+                    snapshot: snapshot,
+                    state: stateSnapshot.macConfigurationState
+                        ?? MacConfigurationSyncState(deviceId: stateSnapshot.deviceId),
+                    now: now
+                )
+            }
             return (
                 initialRecords: initialRecords,
                 localOperations: localOperations,
                 readResult: readResult,
                 deviceReadResult: deviceReadResult,
                 mutations: mutations,
-                assetDiagnostics: assetPreparation.diagnostics
+                assetDiagnostics: assetPreparation.diagnostics,
+                configurationResult: configurationResult
             )
         }.value
         let operations = fileResult.readResult.operations
@@ -418,6 +435,12 @@ enum CloudFolderSyncEngine {
         await afterFileIO?()
         if !mutations.isEmpty {
             try await store.apply(mutations)
+        }
+        if let configurationResult = fileResult.configurationResult,
+           !configurationResult.mutations.isEmpty {
+            try await configurationStore?.applyMacConfigurationMutations(
+                configurationResult.mutations
+            )
         }
 
         let finalSnapshot = await store.snapshot()
@@ -440,13 +463,18 @@ enum CloudFolderSyncEngine {
         }
         state.appliedOperationIDs.formUnion(operations.map(\.operationId))
         state.lastSyncAt = now
+        state.macConfigurationState = fileResult.configurationResult?.state
 
         return CloudFolderSyncResult(
-            operationsRead: operations.count,
-            operationsWritten: fileResult.localOperations.count,
-            mutationsApplied: mutations.count,
+            operationsRead: operations.count
+                + (fileResult.configurationResult?.operationsRead ?? 0),
+            operationsWritten: fileResult.localOperations.count
+                + (fileResult.configurationResult?.operationsWritten ?? 0),
+            mutationsApplied: mutations.count
+                + (fileResult.configurationResult?.mutations.count ?? 0),
             syncedAt: now,
             diagnostics: fileResult.readResult.diagnostics
+                + (fileResult.configurationResult?.diagnostics ?? [])
                 + fileResult.deviceReadResult.diagnostics
                 + fileResult.assetDiagnostics,
             devices: fileResult.deviceReadResult.devices
