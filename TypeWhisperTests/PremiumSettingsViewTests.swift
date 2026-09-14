@@ -266,7 +266,11 @@ final class PremiumSettingsViewTests: XCTestCase {
         }
         XCTAssertGreaterThan(premiumKeys.count, 70)
 
-        for key in Set(calendarKeys + premiumKeys).sorted() {
+        let macSyncKeys = [
+            "Sync Workflows", "Sync Prompt Actions", "Sync Profiles", "Sync Settings & Hotkeys",
+            "Some profiles reference prompt actions missing on this Mac."
+        ]
+        for key in Set(calendarKeys + premiumKeys + macSyncKeys).sorted() {
             let entry = try XCTUnwrap(strings[key] as? [String: Any], "Missing \(key)")
             let localizations = try XCTUnwrap(entry["localizations"] as? [String: Any])
             for locale in ["en", "de", "ja", "zh-Hans"] {

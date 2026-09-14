@@ -689,6 +689,7 @@ final class CloudFolderSyncController: ObservableObject {
         static let syncState = "cloudFolderSync.syncState"
         static let legacyFolderBookmark = "plugin.com.typewhisper.cloud-folder-sync.folderBookmark"
         static let legacySyncState = "plugin.com.typewhisper.cloud-folder-sync.syncState"
+        static let enabledMacCollections = "cloudFolderSync.enabledMacCollections"
     }
 
     private let premiumAccountService: PremiumAccountService
@@ -707,6 +708,7 @@ final class CloudFolderSyncController: ObservableObject {
     private var needsResync = false
 
     @Published private(set) var mode: PremiumSyncMode
+    @Published private(set) var enabledMacCollections: Set<MacConfigurationSyncCollection>
     @Published private(set) var selectedFolderURL: URL?
     @Published private(set) var provider: CloudFolderSyncProvider = .custom
     @Published private(set) var lastSyncDate: Date?
@@ -755,6 +757,19 @@ final class CloudFolderSyncController: ObservableObject {
             ?? (TypeWhisperBuildCapabilities.iCloudSyncEnabled && automaticICloudBridge.isAvailable)
         self.customState = Self.loadState(from: defaults, key: Keys.syncState, legacyKey: Keys.legacySyncState)
         self.automaticState = Self.loadState(from: defaults, key: Keys.automaticSyncState)
+        let enabledCollections: Set<MacConfigurationSyncCollection>
+        if let stored = defaults.stringArray(forKey: Keys.enabledMacCollections) {
+            enabledCollections = Set(stored.compactMap(MacConfigurationSyncCollection.init(rawValue:)))
+        } else {
+            let hadSyncSetup = customState.macConfigurationState != nil
+                || automaticState.macConfigurationState != nil
+                || defaults.data(forKey: Keys.folderBookmark) != nil
+                || defaults.data(forKey: Keys.legacyFolderBookmark) != nil
+                || defaults.string(forKey: Keys.mode).flatMap(PremiumSyncMode.init(rawValue:)) == .automaticICloud
+            enabledCollections = hadSyncSetup ? Set(MacConfigurationSyncCollection.allCases) : []
+            defaults.set(enabledCollections.map(\.rawValue).sorted(), forKey: Keys.enabledMacCollections)
+        }
+        self.enabledMacCollections = enabledCollections
         let storedMode = defaults.string(forKey: Keys.mode).flatMap(PremiumSyncMode.init(rawValue:))
         let requestedMode = AppConstants.isPremiumSyncSmokeTest
             ? PremiumSyncMode.automaticICloud
@@ -839,6 +854,28 @@ final class CloudFolderSyncController: ObservableObject {
         }
     }
 
+    func setMacCollection(_ collection: MacConfigurationSyncCollection, enabled: Bool) async {
+        guard !isSyncing, enabledMacCollections.contains(collection) != enabled else { return }
+        if enabled {
+            enabledMacCollections.insert(collection)
+        } else {
+            enabledMacCollections.remove(collection)
+        }
+        defaults.set(enabledMacCollections.map(\.rawValue).sorted(), forKey: Keys.enabledMacCollections)
+        if enabled, isConfigured, canUseSync { await syncNow() }
+    }
+
+    var hasMissingProfilePromptActions: Bool {
+        guard enabledMacCollections.contains(.profiles),
+              let store = syncStore as? any MacConfigurationSyncStore else { return false }
+        let snapshot = store.macConfigurationSnapshot()
+        let actionIDs = Set(snapshot.promptActions.map { $0.id.uuidString.lowercased() })
+        return snapshot.profiles.contains { profile in
+            guard let id = profile.promptActionId, !id.isEmpty else { return false }
+            return !actionIDs.contains(id.lowercased())
+        }
+    }
+
     func setHistoryAudioSyncEnabled(_ enabled: Bool) {
         historySyncPreferences?.isAudioEnabled = enabled
         objectWillChange.send()
@@ -906,7 +943,8 @@ final class CloudFolderSyncController: ObservableObject {
                 store: syncStore,
                 state: &syncState,
                 entitlements: PaidEntitlements(canUseCloudFolderSync: canUseSync),
-                historyOriginDeviceID: historySyncPreferences?.deviceID
+                historyOriginDeviceID: historySyncPreferences?.deviceID,
+                enabledMacCollections: enabledMacCollections
             )
             setState(syncState, for: syncMode)
             if syncMode == .automaticICloud {
@@ -1307,6 +1345,20 @@ struct CloudFolderSyncSettingsView: View {
                         .accessibilityIdentifier("premium.sync.historyAudio")
                     }
 
+                    macCollectionToggle(.workflows, title: String(localized: "Sync Workflows"))
+                    macCollectionToggle(.promptActions, title: String(localized: "Sync Prompt Actions"))
+                    macCollectionToggle(.profiles, title: String(localized: "Sync Profiles"))
+                    macCollectionToggle(.settings, title: String(localized: "Sync Settings & Hotkeys"))
+
+                    if controller.hasMissingProfilePromptActions {
+                        Label(
+                            String(localized: "Some profiles reference prompt actions missing on this Mac."),
+                            systemImage: "exclamationmark.triangle"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
+
                     Text(String(localized: "premium.window.sync.modeHelp"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1418,6 +1470,15 @@ struct CloudFolderSyncSettingsView: View {
         } message: {
             Text(String(localized: "Existing transcription text and metadata will be added to your private sync folder. Audio is synchronized only for new entries created after you enable this feature."))
         }
+    }
+
+    private func macCollectionToggle(_ collection: MacConfigurationSyncCollection, title: String) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { controller.enabledMacCollections.contains(collection) },
+            set: { enabled in Task { await controller.setMacCollection(collection, enabled: enabled) } }
+        ))
+        .disabled(controller.mode == .off || controller.isSyncing)
+        .accessibilityIdentifier("premium.sync.\(collection.rawValue)")
     }
 
     private func statusRow(title: String, value: String, systemImage: String) -> some View {

@@ -341,6 +341,7 @@ enum CloudFolderSyncEngine {
         state: inout CloudFolderSyncState,
         entitlements: PaidEntitlements,
         historyOriginDeviceID: String? = nil,
+        enabledMacCollections: Set<MacConfigurationSyncCollection> = Set(MacConfigurationSyncCollection.allCases),
         now: Date = Date(),
         afterFileIO: (@Sendable () async -> Void)? = nil
     ) async throws -> CloudFolderSyncResult {
@@ -416,6 +417,7 @@ enum CloudFolderSyncEngine {
                     snapshot: snapshot,
                     state: stateSnapshot.macConfigurationState
                         ?? MacConfigurationSyncState(deviceId: stateSnapshot.deviceId),
+                    enabledCollections: enabledMacCollections,
                     now: now
                 )
             }

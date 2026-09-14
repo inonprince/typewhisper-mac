@@ -128,6 +128,19 @@ to that shared stream.
 
 ## Current Fork Audit
 
+### Selective Mac Sync
+
+The Premium **Sync** window has local checkboxes for workflows, prompt actions,
+profiles, and settings/hotkeys alongside upstream's history and inbox options.
+Existing sync setups migrate with all four enabled. New setups start with them
+off. Choices are persisted per Mac and are not themselves synchronized.
+
+Disabling a category pauses its exports and imports without deleting local or
+cloud data. Its previous sync state and unprocessed remote operations are kept
+so it can catch up when enabled again. Settings still use the existing allowlist;
+credentials and device-specific configuration are not included. Profiles with
+missing referenced prompt actions show a warning.
+
 `inonio6` is based on `upstream/main` at `15ddecc2` (September 14, 2026).
 The previous work is preserved on `inonio5` in commit `097ac4c3`; `inonio4`
 is also unchanged. Local `main` was fast-forwarded to the fetched upstream tip.

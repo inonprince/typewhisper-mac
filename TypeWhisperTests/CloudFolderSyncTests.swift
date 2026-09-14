@@ -1486,6 +1486,175 @@ final class CloudFolderSyncTests: XCTestCase {
         )
     }
 
+    private static func macConfigurationFixture() -> MacConfigurationSyncSnapshot {
+        let action = macConfigurationPromptAction(name: "Summarize", updatedAt: date(10))
+        return MacConfigurationSyncSnapshot(
+            workflows: [macConfigurationWorkflow(name: "Dictate", updatedAt: date(10))],
+            settings: [MacConfigurationSyncSetting(
+                key: UserDefaultsKeys.preserveClipboard, value: .bool(true), updatedAt: date(10)
+            )],
+            promptActions: [action],
+            profiles: [macConfigurationProfile(
+                name: "Browser", promptActionId: action.id.uuidString, updatedAt: date(10)
+            )]
+        )
+    }
+
+    @MainActor
+    func testMacCategoriesPauseExportsAndResumeSkippedImports() async throws {
+        let folder = try TestSupport.makeTemporaryDirectory()
+        defer { TestSupport.remove(folder) }
+        let snapshot = Self.macConfigurationFixture()
+        let source = InMemoryUserDataSyncStore(configurationSnapshot: snapshot)
+        var sourceState = CloudFolderSyncState(deviceId: "source")
+        _ = try await CloudFolderSyncEngine.sync(
+            folderURL: folder, store: source, state: &sourceState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true), now: Self.date(20)
+        )
+        let savedConfigurationState = sourceState.macConfigurationState
+        source.configurationSnapshot = MacConfigurationSyncSnapshot()
+        let paused = try await CloudFolderSyncEngine.sync(
+            folderURL: folder, store: source, state: &sourceState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+            enabledMacCollections: [], now: Self.date(30)
+        )
+        XCTAssertEqual(paused.operationsWritten, 0)
+        XCTAssertEqual(paused.mutationsApplied, 0)
+        XCTAssertEqual(sourceState.macConfigurationState, savedConfigurationState)
+
+        for category in MacConfigurationSyncCollection.allCases {
+            let destination = InMemoryUserDataSyncStore()
+            var state = CloudFolderSyncState(deviceId: "destination-\(category.rawValue)")
+            let first = try await CloudFolderSyncEngine.sync(
+                folderURL: folder, store: destination, state: &state,
+                entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+                enabledMacCollections: [category], now: Self.date(40)
+            )
+            XCTAssertEqual(first.mutationsApplied, 1, category.rawValue)
+            XCTAssertEqual(state.macConfigurationState?.appliedOperationIDs.count, 1)
+            let resumed = try await CloudFolderSyncEngine.sync(
+                folderURL: folder, store: destination, state: &state,
+                entitlements: PaidEntitlements(canUseCloudFolderSync: true), now: Self.date(50)
+            )
+            XCTAssertEqual(resumed.operationsWritten, 0, category.rawValue)
+            XCTAssertEqual(resumed.mutationsApplied, 3, category.rawValue)
+            XCTAssertEqual(destination.configurationSnapshot, snapshot)
+        }
+
+        source.configurationSnapshot = snapshot
+        let resumed = try await CloudFolderSyncEngine.sync(
+            folderURL: folder, store: source, state: &sourceState,
+            entitlements: PaidEntitlements(canUseCloudFolderSync: true), now: Self.date(60)
+        )
+        XCTAssertEqual(resumed.operationsWritten, 0)
+    }
+
+    @MainActor
+    func testDisabledMacCategoriesPreserveStateAndDeferRemoteDeletions() async throws {
+        for category in MacConfigurationSyncCollection.allCases {
+            let folder = try TestSupport.makeTemporaryDirectory()
+            defer { TestSupport.remove(folder) }
+            let snapshot = Self.macConfigurationFixture()
+            let source = InMemoryUserDataSyncStore(configurationSnapshot: snapshot)
+            var sourceState = CloudFolderSyncState(deviceId: "source")
+            _ = try await CloudFolderSyncEngine.sync(
+                folderURL: folder, store: source, state: &sourceState,
+                entitlements: PaidEntitlements(canUseCloudFolderSync: true), now: Self.date(20)
+            )
+            let destination = InMemoryUserDataSyncStore()
+            var state = CloudFolderSyncState(deviceId: "destination")
+            _ = try await CloudFolderSyncEngine.sync(
+                folderURL: folder, store: destination, state: &state,
+                entitlements: PaidEntitlements(canUseCloudFolderSync: true), now: Self.date(30)
+            )
+            source.configurationSnapshot = MacConfigurationSyncSnapshot()
+            _ = try await CloudFolderSyncEngine.sync(
+                folderURL: folder, store: source, state: &sourceState,
+                entitlements: PaidEntitlements(canUseCloudFolderSync: true), now: Self.date(40)
+            )
+            let filtered = try await CloudFolderSyncEngine.sync(
+                folderURL: folder, store: destination, state: &state,
+                entitlements: PaidEntitlements(canUseCloudFolderSync: true),
+                enabledMacCollections: [category], now: Self.date(50)
+            )
+            XCTAssertEqual(filtered.operationsWritten, 0)
+            XCTAssertEqual(filtered.mutationsApplied, 1)
+            XCTAssertEqual(state.macConfigurationState?.knownLocalItemIDs.count, 3)
+            XCTAssertEqual(state.macConfigurationState?.exportedItemVersions.count, 3)
+            let resumed = try await CloudFolderSyncEngine.sync(
+                folderURL: folder, store: destination, state: &state,
+                entitlements: PaidEntitlements(canUseCloudFolderSync: true), now: Self.date(60)
+            )
+            XCTAssertEqual(resumed.operationsWritten, 0)
+            XCTAssertEqual(resumed.mutationsApplied, 3)
+            XCTAssertEqual(destination.configurationSnapshot, MacConfigurationSyncSnapshot())
+        }
+    }
+
+    @MainActor
+    func testMacSyncChoicesAreLocalPersistedAndWarnAboutMissingActions() async throws {
+        let suiteName = "MacSyncChoices-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let account = PremiumAccountService(
+            defaults: defaults, keychainService: suiteName, isSignedInOverride: false,
+            localPremiumMode: true, automaticallyRefresh: false
+        )
+        let snapshot = Self.macConfigurationFixture()
+        let store = InMemoryUserDataSyncStore(configurationSnapshot: MacConfigurationSyncSnapshot(
+            profiles: snapshot.profiles
+        ))
+        let controller = CloudFolderSyncController(
+            premiumAccountService: account, syncStore: store, defaults: defaults
+        )
+        defer { controller.deactivate() }
+        XCTAssertTrue(controller.enabledMacCollections.isEmpty)
+        XCTAssertFalse(controller.hasMissingProfilePromptActions)
+        await controller.setMacCollection(.profiles, enabled: true)
+        XCTAssertTrue(controller.hasMissingProfilePromptActions)
+        store.configurationSnapshot = snapshot
+        XCTAssertFalse(controller.hasMissingProfilePromptActions)
+        let restored = CloudFolderSyncController(
+            premiumAccountService: account, syncStore: store, defaults: defaults
+        )
+        defer { restored.deactivate() }
+        XCTAssertEqual(restored.enabledMacCollections, [.profiles])
+        await controller.setMacCollection(.profiles, enabled: false)
+        XCTAssertEqual(defaults.stringArray(forKey: "cloudFolderSync.enabledMacCollections"), [])
+        XCTAssertEqual(store.configurationSnapshot, snapshot)
+    }
+
+    @MainActor
+    func testExistingMacSyncSetupMigratesAllCategoriesOnlyOnce() async throws {
+        for stateKey in ["cloudFolderSync.syncState", "premiumSync.iCloudState",
+                         "plugin.com.typewhisper.cloud-folder-sync.syncState"] {
+            let suiteName = "MacSyncMigration-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            defaults.set(try JSONEncoder().encode(CloudFolderSyncState(
+                deviceId: "existing",
+                macConfigurationState: MacConfigurationSyncState(deviceId: "existing")
+            )), forKey: stateKey)
+            let account = PremiumAccountService(
+                defaults: defaults, keychainService: suiteName,
+                isSignedInOverride: false, automaticallyRefresh: false
+            )
+            let controller = CloudFolderSyncController(
+                premiumAccountService: account, syncStore: InMemoryUserDataSyncStore(), defaults: defaults
+            )
+            defer { controller.deactivate() }
+            XCTAssertEqual(controller.enabledMacCollections, Set(MacConfigurationSyncCollection.allCases))
+            for category in MacConfigurationSyncCollection.allCases {
+                await controller.setMacCollection(category, enabled: false)
+            }
+            let restored = CloudFolderSyncController(
+                premiumAccountService: account, syncStore: InMemoryUserDataSyncStore(), defaults: defaults
+            )
+            defer { restored.deactivate() }
+            XCTAssertTrue(restored.enabledMacCollections.isEmpty)
+        }
+    }
+
     @MainActor
     func testMacConfigurationUsesSeparateOperationStream() async throws {
         let folder = try TestSupport.makeTemporaryDirectory(
@@ -1641,6 +1810,7 @@ final class CloudFolderSyncTests: XCTestCase {
             forKey: UserDefaultsKeys.selectedInputDeviceUID
         )
         defaults.set(true, forKey: "plugin.com.example.engine.enabled")
+        defaults.set(["profiles"], forKey: "cloudFolderSync.enabledMacCollections")
         defaults.set("singleEscape", forKey: UserDefaultsKeys.cancellationBehavior)
 
         let store = TypeWhisperUserDataSyncStore(
@@ -1669,6 +1839,9 @@ final class CloudFolderSyncTests: XCTestCase {
         )
         XCTAssertFalse(snapshot.settings.contains {
             $0.key == "plugin.com.example.engine.enabled"
+        })
+        XCTAssertFalse(snapshot.settings.contains {
+            $0.key == "cloudFolderSync.enabledMacCollections"
         })
 
         try store.applyMacConfigurationMutations([

@@ -1,6 +1,6 @@
 import Foundation
 
-enum MacConfigurationSyncCollection: String, Codable, Sendable {
+enum MacConfigurationSyncCollection: String, Codable, CaseIterable, Sendable {
     case workflows
     case settings
     case promptActions
@@ -231,9 +231,25 @@ enum MacConfigurationSyncEngine {
         packageURL: URL,
         snapshot: MacConfigurationSyncSnapshot,
         state: MacConfigurationSyncState,
+        enabledCollections: Set<MacConfigurationSyncCollection> = Set(MacConfigurationSyncCollection.allCases),
         now: Date
     ) throws -> MacConfigurationSyncFileResult {
-        let initialRecords = records(from: snapshot)
+        guard !enabledCollections.isEmpty else {
+            return MacConfigurationSyncFileResult(
+                mutations: [], state: state, operationsRead: 0,
+                operationsWritten: 0, diagnostics: []
+            )
+        }
+        let initialRecords = records(from: snapshot).filter {
+            enabledCollections.contains($0.value.collection)
+        }
+        // Only enabled collections participate in deletion detection and state updates.
+        let enabledItem: (String) -> Bool = { itemID in
+            collection(for: itemID).map { enabledCollections.contains($0) } ?? false
+        }
+        var activeState = state
+        activeState.knownLocalItemIDs = state.knownLocalItemIDs.filter(enabledItem)
+        activeState.exportedItemVersions = state.exportedItemVersions.filter { enabledItem($0.key) }
         let operationsURL = packageURL
             .appendingPathComponent(operationsDirectoryName, isDirectory: true)
         let deviceOperationsURL = operationsURL
@@ -245,14 +261,15 @@ enum MacConfigurationSyncEngine {
 
         let localOperations = makeLocalOperations(
             records: initialRecords,
-            state: state,
+            state: activeState,
             now: now
         )
         try write(localOperations, to: deviceOperationsURL, now: now)
-        pruneExpiredTombstones(in: deviceOperationsURL, now: now)
+        pruneExpiredTombstones(in: deviceOperationsURL, enabledCollections: enabledCollections, now: now)
 
         let readResult = try readOperations(from: operationsURL)
-        let winners = winningOperations(from: readResult.operations)
+        let activeOperations = readResult.operations.filter { enabledCollections.contains($0.collection) }
+        let winners = winningOperations(from: activeOperations)
         let mutations = makeMutations(
             from: winners,
             localRecords: initialRecords,
@@ -261,14 +278,16 @@ enum MacConfigurationSyncEngine {
         )
         let synchronizedRecords = records(afterApplying: mutations, to: initialRecords)
         var updatedState = state
-        updatedState.knownLocalItemIDs = Set(synchronizedRecords.keys)
-        updatedState.exportedItemVersions = synchronizedRecords.mapValues(\.version)
-        updatedState.appliedOperationIDs.formUnion(readResult.operations.map(\.operationId))
+        updatedState.knownLocalItemIDs = state.knownLocalItemIDs.filter { !enabledItem($0) }
+            .union(synchronizedRecords.keys)
+        updatedState.exportedItemVersions = state.exportedItemVersions.filter { !enabledItem($0.key) }
+            .merging(synchronizedRecords.mapValues(\.version)) { _, new in new }
+        updatedState.appliedOperationIDs.formUnion(activeOperations.map(\.operationId))
 
         return MacConfigurationSyncFileResult(
             mutations: mutations,
             state: updatedState,
-            operationsRead: readResult.operations.count,
+            operationsRead: activeOperations.count,
             operationsWritten: localOperations.count,
             diagnostics: readResult.diagnostics
         )
@@ -583,6 +602,7 @@ enum MacConfigurationSyncEngine {
 
     private static func pruneExpiredTombstones(
         in directory: URL,
+        enabledCollections: Set<MacConfigurationSyncCollection>,
         now: Date
     ) {
         guard let files = try? FileManager.default.contentsOfDirectory(
@@ -598,6 +618,7 @@ enum MacConfigurationSyncEngine {
                     MacConfigurationSyncOperation.self,
                     from: data
                   ),
+                  enabledCollections.contains(operation.collection),
                   operation.kind == .delete,
                   let deletedAt = operation.deletedAt,
                   now.timeIntervalSince(deletedAt) > tombstoneRetentionInterval else {
