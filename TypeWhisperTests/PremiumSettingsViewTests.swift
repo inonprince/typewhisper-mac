@@ -3,6 +3,50 @@ import XCTest
 @testable import TypeWhisper
 
 final class PremiumSettingsViewTests: XCTestCase {
+    @MainActor
+    func testSyncSettingsWindowUsesControllerAccessWithoutRequiringAccountSession() throws {
+        let directory = try TestSupport.makeTemporaryDirectory()
+        defer { TestSupport.remove(directory) }
+        let suiteName = "PremiumSyncWindow-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = TypeWhisperUserDataSyncStore(
+            dictionaryService: DictionaryService(appSupportDirectory: directory),
+            snippetService: SnippetService(appSupportDirectory: directory),
+            defaults: defaults
+        )
+
+        for localPremiumMode in [false, true] {
+            let license = LicenseService(
+                defaults: defaults,
+                keychainServiceName: suiteName,
+                localPremiumMode: localPremiumMode
+            )
+            let account = PremiumAccountService(
+                defaults: defaults,
+                keychainService: suiteName,
+                isSignedInOverride: false,
+                localPremiumMode: localPremiumMode,
+                automaticallyRefresh: false
+            )
+            let controller = CloudFolderSyncController(
+                premiumAccountService: account,
+                syncStore: store,
+                defaults: defaults
+            )
+            defer { controller.deactivate() }
+            let window = PremiumCloudSyncSettingsWindow(
+                licenseService: license,
+                premiumAccount: account,
+                syncController: controller,
+                onManageAccess: {}
+            )
+
+            XCTAssertFalse(account.isSignedIn)
+            XCTAssertEqual(window.canShowSyncSettings, localPremiumMode)
+        }
+    }
+
     func testLocalPremiumCanOpenSyncWithoutSigningIn() {
         let snapshot = PremiumFeatureAccessSnapshot(
             hasCommercialLicense: true,

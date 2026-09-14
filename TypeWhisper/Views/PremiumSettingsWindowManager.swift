@@ -282,7 +282,7 @@ private struct PremiumCalendarMeetingSettingsWindow: View {
 }
 
 @MainActor
-private struct PremiumCloudSyncSettingsWindow: View {
+struct PremiumCloudSyncSettingsWindow: View {
     @ObservedObject private var license: LicenseService
     @ObservedObject private var premiumAccount: PremiumAccountService
     @ObservedObject private var syncController: CloudFolderSyncController
@@ -300,10 +300,10 @@ private struct PremiumCloudSyncSettingsWindow: View {
         self.onManageAccess = onManageAccess
     }
 
+    var canShowSyncSettings: Bool { syncController.canUseSync }
+
     var body: some View {
-        if premiumAccount.isSignedIn,
-           premiumAccount.hasPremiumEntitlement,
-           syncController.canUseSync {
+        if canShowSyncSettings {
             CloudFolderSyncSettingsView(controller: syncController)
         } else {
             PremiumLockedDetailView(
